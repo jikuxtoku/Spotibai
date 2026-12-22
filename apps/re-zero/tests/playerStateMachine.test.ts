@@ -127,4 +127,28 @@ describe('playerStateMachine', () => {
     assert.equal(s.errorMessage, null);
     assert.equal(s.isBuffering, true);
   });
+
+  it('clears stale isStream/LIVE flag and unlocks seeking when TIME_UPDATE reports finite duration', () => {
+    const staleLiveTrack = {
+      ...SAMPLE_TRACK,
+      durationMs: 0,
+      isStream: true,
+      isSeekable: false,
+    };
+    let s = createInitialMachineState();
+    s = transitionPlayerMachine(s, { type: 'LOAD_TRACK', track: staleLiveTrack, sessionId: 9 });
+    assert.equal(s.currentTrack?.isStream, true);
+    assert.equal(s.currentTrack?.isSeekable, false);
+
+    s = transitionPlayerMachine(s, {
+      type: 'TIME_UPDATE',
+      positionMs: 1_200,
+      durationMs: 217_000,
+      sessionId: 9,
+    });
+    assert.equal(s.durationMs, 217_000);
+    assert.equal(s.currentTrack?.durationMs, 217_000);
+    assert.equal(s.currentTrack?.isStream, false);
+    assert.equal(s.currentTrack?.isSeekable, true);
+  });
 });

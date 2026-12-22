@@ -20,6 +20,7 @@ export interface ResolvedDirectStream {
 export interface ResolveYoutubeStreamOptions {
   preferFormat?: 'opus' | 'aac';
   forceRefreshVisitorData?: boolean;
+  signal?: AbortSignal;
 }
 
 interface InnerTubeClientSpec {
@@ -62,9 +63,10 @@ const INNERTUBE_CLIENTS: InnerTubeClientSpec[] = [
     },
   },
   {
-    // Secondary: ANDROID_VR returns unrestricted 48 kHz Opus (itag 251) without PO token cap
+    // Secondary: ANDROID_VR fallback (may be capped at 1 MiB without PO token)
     name: 'ANDROID_VR',
     userAgent: ANDROID_VR_UA,
+    cappedAt1MiB: true,
     extraHeaders: {
       'X-Youtube-Client-Name': '28',
       'X-Youtube-Client-Version': '1.60.19',
@@ -101,7 +103,10 @@ const VISITOR_DATA_TTL_MS = 20 * 60 * 1000;
 let cachedVisitorData: { value: string; expiresAt: number } | null = null;
 let visitorDataInFlight: Promise<string | null> | null = null;
 
-async function getYoutubeVisitorData(forceRefresh = false): Promise<string | null> {
+export async function getYoutubeVisitorData(
+  forceRefresh = false,
+  signal?: AbortSignal,
+): Promise<string | null> {
   if (!forceRefresh && cachedVisitorData && cachedVisitorData.expiresAt > Date.now()) {
     return cachedVisitorData.value;
   }
@@ -111,9 +116,12 @@ async function getYoutubeVisitorData(forceRefresh = false): Promise<string | nul
 
   visitorDataInFlight = (async () => {
     try {
+      const fetchSignal = signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(4000)])
+        : AbortSignal.timeout(4000);
       const res = await fetch('https://www.youtube.com/sw.js_data', {
         headers: { 'User-Agent': VISIONOS_UA },
-        signal: AbortSignal.timeout(4000),
+        signal: fetchSignal,
       });
       if (!res.ok) return null;
       const text = await res.text();
@@ -291,10 +299,13 @@ export async function resolveYoutubeAudioStreamFast(
     const maxAttempts = spec.needsVisitorData && !options?.forceRefreshVisitorData ? 2 : 1;
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      if (options?.signal?.aborted) {
+        throw options.signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' });
+      }
       try {
         const forceRefreshVd = Boolean(options?.forceRefreshVisitorData) || attempt > 0;
         const visitorData = spec.needsVisitorData
-          ? await getYoutubeVisitorData(forceRefreshVd)
+          ? await getYoutubeVisitorData(forceRefreshVd, options?.signal)
           : null;
         if (spec.needsVisitorData && !visitorData) break;
 
@@ -309,6 +320,9 @@ export async function resolveYoutubeAudioStreamFast(
         }
 
         const clientPayload = visitorData ? { ...spec.client, visitorData } : spec.client;
+        const reqSignal = options?.signal
+          ? AbortSignal.any([options.signal, AbortSignal.timeout(4500)])
+          : AbortSignal.timeout(4500);
 
         const res = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
           method: 'POST',
@@ -319,7 +333,7 @@ export async function resolveYoutubeAudioStreamFast(
             racyCheckOk: true,
             context: { client: clientPayload },
           }),
-          signal: AbortSignal.timeout(4500),
+          signal: reqSignal,
         });
 
         if (!res.ok) continue;
@@ -374,6 +388,9 @@ export async function resolveYoutubeAudioStreamFast(
           ...(spec.cappedAt1MiB ? { cappedAt1MiB: true } : {}),
         };
       } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError' || options?.signal?.aborted) {
+          throw err;
+        }
         log.debug(`InnerTube ${spec.name} (attempt ${attempt + 1}) resolve failed for ${videoId}:`, err);
       }
     }
@@ -500,7 +517,7 @@ export async function fastYoutubeSearch(
           b.metadataBadgeRenderer?.style?.toLowerCase().includes('live'),
         ),
       );
-      const isStream = isLiveBadge || (lengthStr === '' && durationMs === 0);
+      const isStream = isLiveBadge;
 
       const thumbnails = vr.thumbnail?.thumbnails ?? [];
       const googleThumbs = thumbnails.filter(
@@ -909,7 +926,7 @@ export async function fetchYoutubeArtistData(
             b.metadataBadgeRenderer?.style?.toLowerCase().includes('live'),
           ),
         );
-        const isStream = isLiveBadge || (lengthStr === '' && durationMs === 0);
+        const isStream = isLiveBadge;
         if (isStream || durationMs > 20 * 60 * 1000) continue;
 
         const viewText =

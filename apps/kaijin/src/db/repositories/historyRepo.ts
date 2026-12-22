@@ -1,5 +1,6 @@
-import { desc, sql } from 'drizzle-orm';
+import { desc, eq, sql } from 'drizzle-orm';
 import {
+  DEFAULT_PROFILE_ID,
   SearchSourceSchema,
   type HistoryEntry,
   type ListeningCommitRequest,
@@ -50,8 +51,8 @@ function mapRawRowToHistoryEntry(row: RawHistoryRow): HistoryEntry {
     title: row.title,
     author: row.author,
     durationMs: row.duration_ms,
-    isStream: row.duration_ms === 0,
-    isSeekable: row.duration_ms > 0,
+    isStream: false,
+    isSeekable: true,
     uri: row.uri,
     artworkUrl: row.artwork_url,
     source: normalizeSource(row.source),
@@ -71,13 +72,18 @@ function mapRawRowToHistoryEntry(row: RawHistoryRow): HistoryEntry {
 }
 
 export class HistoryRepository {
-  constructor(private readonly client: DbClient) {}
+  constructor(
+    private readonly client: DbClient,
+    private readonly getActiveProfileId: () => string = () => DEFAULT_PROFILE_ID,
+  ) {}
 
   recordPlay(guildId: string | null, track: Track): number {
+    const pid = this.getActiveProfileId();
     const now = new Date().toISOString();
     const res = this.client.db
       .insert(listeningHistory)
       .values({
+        profileId: pid,
         guildId,
         trackIdentifier: track.identifier,
         trackEncoded: track.encoded,
@@ -108,16 +114,17 @@ export class HistoryRepository {
    * double-counts and a play is counted at most once per playthrough (50% rule).
    */
   commitListeningSession(payload: ListeningCommitRequest): number {
+    const pid = this.getActiveProfileId();
     const now = new Date().toISOString();
     const track = payload.track;
     const totalListenedMs = Math.max(0, Math.round(payload.totalListenedMs));
     const countedPlay = payload.countedPlay ? 1 : 0;
 
     const existing = this.client.sqlite
-      .prepare<[string], { id: number }>(
-        'SELECT id FROM listening_history WHERE play_session_id = ? LIMIT 1',
+      .prepare<[string, string], { id: number }>(
+        'SELECT id FROM listening_history WHERE profile_id = ? AND play_session_id = ? LIMIT 1',
       )
-      .get(payload.playSessionId);
+      .get(pid, payload.playSessionId);
 
     if (existing) {
       this.client.sqlite
@@ -138,6 +145,7 @@ export class HistoryRepository {
     const res = this.client.db
       .insert(listeningHistory)
       .values({
+        profileId: pid,
         guildId: null,
         trackIdentifier: track.identifier,
         trackEncoded: track.encoded,
@@ -163,27 +171,30 @@ export class HistoryRepository {
   }
 
   listRecent(options: { limit?: number; unique?: boolean } = {}): HistoryEntry[] {
+    const pid = this.getActiveProfileId();
     const limit = Math.max(1, Math.min(200, options.limit ?? 30));
     const unique = options.unique ?? true;
 
     if (unique) {
-      const stmt = this.client.sqlite.prepare<[number], RawHistoryRow>(`
+      const stmt = this.client.sqlite.prepare<[string, number], RawHistoryRow>(`
         SELECT h.*, agg.play_count
         FROM listening_history h
         INNER JOIN (
           SELECT track_identifier, MAX(id) AS latest_id, COUNT(*) AS play_count
           FROM listening_history
+          WHERE profile_id = ?
           GROUP BY track_identifier
         ) agg ON h.id = agg.latest_id
         ORDER BY h.id DESC
         LIMIT ?
       `);
-      return stmt.all(limit).map(mapRawRowToHistoryEntry);
+      return stmt.all(pid, limit).map(mapRawRowToHistoryEntry);
     }
 
     const rows = this.client.db
       .select()
       .from(listeningHistory)
+      .where(eq(listeningHistory.profileId, pid))
       .orderBy(desc(listeningHistory.id))
       .limit(limit)
       .all();
@@ -195,8 +206,8 @@ export class HistoryRepository {
       title: row.title,
       author: row.author,
       durationMs: row.durationMs,
-      isStream: row.durationMs === 0,
-      isSeekable: row.durationMs > 0,
+      isStream: false,
+      isSeekable: true,
       uri: row.uri,
       artworkUrl: row.artworkUrl,
       source: normalizeSource(row.source),
@@ -215,22 +226,25 @@ export class HistoryRepository {
   }
 
   getRecentIdentifiers(limit = 30): Set<string> {
-    const stmt = this.client.sqlite.prepare<[number], { track_identifier: string }>(`
+    const pid = this.getActiveProfileId();
+    const stmt = this.client.sqlite.prepare<[string, number], { track_identifier: string }>(`
       SELECT track_identifier
       FROM listening_history
+      WHERE profile_id = ?
       ORDER BY id DESC
       LIMIT ?
     `);
-    const rows = stmt.all(limit);
+    const rows = stmt.all(pid, limit);
     return new Set(rows.map((r) => r.track_identifier));
   }
 
   getStats(topLimit = 10): ListeningStats {
+    const pid = this.getActiveProfileId();
     const clampedTop = Math.max(1, Math.min(50, topLimit));
 
     const summary = this.client.sqlite
       .prepare<
-        [],
+        [string],
         { total_plays: number; total_duration_ms: number; unique_tracks: number }
       >(`
         SELECT
@@ -246,21 +260,24 @@ export class HistoryRepository {
             ELSE NULL
           END) AS unique_tracks
         FROM listening_history
+        WHERE profile_id = ?
       `)
-      .get();
+      .get(pid);
 
     const favCountRow = this.client.db
       .select({ count: sql<number>`count(*)` })
       .from(favorites)
+      .where(eq(favorites.profileId, pid))
       .get();
 
     const plCountRow = this.client.db
       .select({ count: sql<number>`count(*)` })
       .from(playlists)
+      .where(eq(playlists.profileId, pid))
       .get();
 
     const topTrackRows = this.client.sqlite
-      .prepare<[number], RawHistoryRow & { play_count: number; last_played_at: string }>(`
+      .prepare<[string, number], RawHistoryRow & { play_count: number; last_played_at: string }>(`
         SELECT h.*, agg.play_count, agg.last_played_at
         FROM listening_history h
         INNER JOIN (
@@ -274,13 +291,13 @@ export class HistoryRepository {
             COUNT(*) AS play_count,
             MAX(played_at) AS last_played_at
           FROM listening_history
-          WHERE counted_play = 1
+          WHERE profile_id = ? AND counted_play = 1
           GROUP BY canonical_id
         ) agg ON h.id = agg.latest_id
         ORDER BY agg.play_count DESC, h.id DESC
         LIMIT ?
       `)
-      .all(clampedTop);
+      .all(pid, clampedTop);
 
     const topTracks: TopTrackStat[] = topTrackRows.map((row) => ({
       track: {
@@ -289,8 +306,8 @@ export class HistoryRepository {
         title: row.title,
         author: row.author,
         durationMs: row.duration_ms,
-        isStream: row.duration_ms === 0,
-        isSeekable: row.duration_ms > 0,
+        isStream: false,
+        isSeekable: true,
         uri: row.uri,
         artworkUrl: row.artwork_url,
         source: normalizeSource(row.source),
@@ -301,15 +318,15 @@ export class HistoryRepository {
     }));
 
     const topArtistRows = this.client.sqlite
-      .prepare<[number], { author: string; play_count: number }>(`
+      .prepare<[string, number], { author: string; play_count: number }>(`
         SELECT author, COUNT(*) AS play_count
         FROM listening_history
-        WHERE counted_play = 1 AND TRIM(author) != ''
+        WHERE profile_id = ? AND counted_play = 1 AND TRIM(author) != ''
         GROUP BY author COLLATE NOCASE
         ORDER BY play_count DESC, author ASC
         LIMIT ?
       `)
-      .all(clampedTop);
+      .all(pid, clampedTop);
 
     const topArtists: TopArtistStat[] = topArtistRows.map((r) => ({
       author: r.author,
@@ -328,7 +345,11 @@ export class HistoryRepository {
   }
 
   clearAll(): number {
-    const res = this.client.db.delete(listeningHistory).run();
+    const pid = this.getActiveProfileId();
+    const res = this.client.db
+      .delete(listeningHistory)
+      .where(eq(listeningHistory.profileId, pid))
+      .run();
     return Number(res.changes ?? 0);
   }
 }

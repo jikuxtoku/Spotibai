@@ -232,7 +232,7 @@ const TrackCard: React.FC<TrackCardProps> = ({ track, badge, index = 0, onPlay, 
         />
 
         {badge && (
-          <span className="absolute left-2.5 top-2.5 rounded-full bg-black/65 px-2 py-0.5 text-[10.5px] font-semibold text-white backdrop-blur-md">
+          <span className="absolute left-2.5 top-2.5 rounded-full bg-black/72 px-2 py-0.5 text-[10.5px] font-semibold text-white">
             {badge}
           </span>
         )}

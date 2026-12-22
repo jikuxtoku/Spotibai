@@ -94,6 +94,32 @@ const RETRY_DELAYS_MS = [350, 900] as const;
 const CONTEXT_RECOVERY_COOLDOWN_MS = 500;
 const BUFFERING_DEBOUNCE_MS = 180;
 const SEEK_RESTORE_FALLBACK_MS = 40;
+const IDLE_CTX_SUSPEND_MS = 30_000;
+
+export function isEqFlat(bands: ReadonlyArray<Pick<EqualizerBand, 'gain'>>): boolean {
+  if (bands.length === 0) return true;
+  return bands.every((b) => Math.abs(b.gain) < 0.05);
+}
+
+export function shouldBypassPitchWorklet(
+  speedFx: Pick<SpeedFxEngineState, 'pitchSemitones' | 'linkSpeedToPitch'>,
+): boolean {
+  return speedFx.linkSpeedToPitch || Math.abs(speedFx.pitchSemitones) < 0.05;
+}
+
+export function isTimeInBufferedRanges(
+  ranges: Array<[number, number]>,
+  timeSec: number,
+  toleranceSec = 0.05,
+): boolean {
+  if (!Number.isFinite(timeSec) || timeSec < 0) return false;
+  for (const [start, end] of ranges) {
+    if (timeSec >= start - toleranceSec && timeSec <= end + toleranceSec) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Validates a configured `audiooutput` device ID against `navigator.mediaDevices.enumerateDevices()`.
@@ -170,11 +196,16 @@ export class LocalAudioEngine {
   private mixBus: GainNode | null = null;
   private pitchWorkletNode: AudioWorkletNode | null = null;
   private pitchWorkletLoading = false;
+  private pitchWorkletConnected = false;
   private eqPreAmpGain: GainNode | null = null;
+  private postEqNode: GainNode | null = null;
   private eqFilters: BiquadFilterNode[] = [];
+  private eqBypassed = true;
   private reverbDryGain: GainNode | null = null;
   private reverbWetGain: GainNode | null = null;
   private convolverNode: ConvolverNode | null = null;
+  private reverbConnected = false;
+  private idleSuspendTimer: ReturnType<typeof setTimeout> | null = null;
   private masterVolumeGain: GainNode | null = null;
   private limiter: DynamicsCompressorNode | null = null;
   private analyser: AnalyserNode | null = null;
@@ -183,6 +214,8 @@ export class LocalAudioEngine {
   private decks: Record<DeckId, AudioDeck> | null = null;
   private activeDeckId: DeckId = 'A';
   private callbacks: LocalAudioCallbacks = {};
+  private readonly positionListeners = new Set<(positionMs: number, durationMs: number) => void>();
+  private lastPositionNotifyAt = 0;
 
   private playbackSessionId = 0;
   private activeSessionId = 0;
@@ -238,6 +271,44 @@ export class LocalAudioEngine {
     this.callbacks = callbacks;
   }
 
+  /**
+   * Subscribes directly to throttled (<= 4 Hz) playback position updates so UI progress
+   * bars can mutate DOM refs directly without triggering full React/Zustand re-renders.
+   */
+  subscribePosition(listener: (positionMs: number, durationMs: number) => void): () => void {
+    this.positionListeners.add(listener);
+    return () => {
+      this.positionListeners.delete(listener);
+    };
+  }
+
+  isPositionBuffered(positionMs: number): boolean {
+    if (!this.decks) return false;
+    const active = this.decks[this.activeDeckId];
+    const buf = active.el.buffered;
+    if (!buf || buf.length === 0) return false;
+    const ranges: Array<[number, number]> = [];
+    for (let i = 0; i < buf.length; i += 1) {
+      ranges.push([buf.start(i), buf.end(i)]);
+    }
+    return isTimeInBufferedRanges(ranges, Math.max(0, positionMs / 1000));
+  }
+
+  private notifyPositionListeners(posMs: number, durMs: number, force = false): void {
+    if (this.positionListeners.size === 0) return;
+    if (!force && this.lowPowerRenderBypass) return;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (!force && now - this.lastPositionNotifyAt < 240) return;
+    this.lastPositionNotifyAt = now;
+    for (const listener of this.positionListeners) {
+      try {
+        listener(posMs, durMs);
+      } catch {
+        // Isolate subscriber errors
+      }
+    }
+  }
+
   setSmoothRamp(enabled: boolean): void {
     this.smoothRamp = enabled;
   }
@@ -283,23 +354,136 @@ export class LocalAudioEngine {
   }
 
   private applyPitchShiftParam(): void {
-    if (!this.ctx || !this.pitchWorkletNode) return;
+    const shouldBypass = shouldBypassPitchWorklet(this.speedFx);
+    if (shouldBypass) {
+      if (this.pitchWorkletNode && this.pitchWorkletConnected && this.mixBus && this.eqPreAmpGain) {
+        try {
+          this.mixBus.disconnect(this.pitchWorkletNode);
+          this.pitchWorkletNode.disconnect(this.eqPreAmpGain);
+          this.mixBus.connect(this.eqPreAmpGain);
+        } catch {
+          // Ignore disconnect errors
+        }
+        this.pitchWorkletConnected = false;
+      }
+      return;
+    }
+
+    if (!this.ctx || !this.mixBus || !this.eqPreAmpGain) return;
+    if (!this.pitchWorkletNode) {
+      void this.loadPitchShifterWorklet(this.ctx, this.mixBus, this.eqPreAmpGain);
+      return;
+    }
+    if (!this.pitchWorkletConnected) {
+      try {
+        this.mixBus.disconnect(this.eqPreAmpGain);
+        this.mixBus.connect(this.pitchWorkletNode);
+        this.pitchWorkletNode.connect(this.eqPreAmpGain);
+        this.pitchWorkletConnected = true;
+      } catch {
+        // Ignore graph splice errors
+      }
+    }
     const param = this.pitchWorkletNode.parameters.get('pitchRatio');
     if (!param) return;
-    const ratio = this.speedFx.linkSpeedToPitch
-      ? 1.0
-      : semitonesToSpeed(this.speedFx.pitchSemitones);
+    const ratio = semitonesToSpeed(this.speedFx.pitchSemitones);
     const now = this.ctx.currentTime;
     param.cancelScheduledValues(now);
     param.setTargetAtTime(ratio, now, 0.02);
   }
 
   private applyReverbMix(): void {
-    if (!this.ctx || !this.reverbDryGain || !this.reverbWetGain) return;
-    const targetDry = this.speedFx.reverbEnabled ? 0.86 : 1.0;
-    const targetWet = this.speedFx.reverbEnabled ? 0.32 : 0.0;
-    this.rampParam(this.reverbDryGain.gain, targetDry, 0.06);
-    this.rampParam(this.reverbWetGain.gain, targetWet, 0.06);
+    if (!this.ctx || !this.reverbDryGain || !this.reverbWetGain || !this.postEqNode) return;
+    const wantReverb = this.speedFx.reverbEnabled;
+    const targetDry = wantReverb ? 0.86 : 1.0;
+    const targetWet = wantReverb ? 0.32 : 0.0;
+
+    if (wantReverb) {
+      if (!this.convolverNode) {
+        const convolverNode = this.ctx.createConvolver();
+        convolverNode.normalize = true;
+        const ir = generateRoomImpulseResponse(this.ctx.sampleRate, 2.1, 2.6);
+        const irBuffer = this.ctx.createBuffer(2, ir.length, this.ctx.sampleRate);
+        irBuffer.copyToChannel(new Float32Array(ir.left), 0);
+        irBuffer.copyToChannel(new Float32Array(ir.right), 1);
+        convolverNode.buffer = irBuffer;
+        this.convolverNode = convolverNode;
+      }
+      if (!this.reverbConnected && this.convolverNode && this.masterVolumeGain) {
+        try {
+          this.postEqNode.connect(this.convolverNode);
+          this.convolverNode.connect(this.reverbWetGain);
+          this.reverbWetGain.connect(this.masterVolumeGain);
+          this.reverbConnected = true;
+        } catch {
+          // Ignore already connected
+        }
+      }
+      this.rampParam(this.reverbDryGain.gain, targetDry, 0.06);
+      this.rampParam(this.reverbWetGain.gain, targetWet, 0.06);
+      return;
+    }
+
+    this.rampParam(this.reverbDryGain.gain, targetDry, 0.04);
+    this.rampParam(this.reverbWetGain.gain, targetWet, 0.04);
+    // Fully disconnect ConvolverNode so 2.1s stereo FFT convolution burns 0% CPU when Reverb is off
+    if (this.reverbConnected && this.convolverNode) {
+      try {
+        this.postEqNode.disconnect(this.convolverNode);
+        this.convolverNode.disconnect(this.reverbWetGain);
+        if (this.masterVolumeGain) {
+          this.reverbWetGain.disconnect(this.masterVolumeGain);
+        }
+      } catch {
+        // Ignore already disconnected
+      }
+      this.reverbConnected = false;
+    }
+  }
+
+  private updateEqGraphBypass(bypass: boolean): void {
+    if (bypass === this.eqBypassed || !this.eqPreAmpGain || !this.postEqNode || this.eqFilters.length === 0) {
+      this.eqBypassed = bypass;
+      return;
+    }
+    try {
+      if (bypass) {
+        this.eqPreAmpGain.disconnect(this.eqFilters[0]!);
+        this.eqFilters[this.eqFilters.length - 1]!.disconnect(this.postEqNode);
+        this.eqPreAmpGain.connect(this.postEqNode);
+      } else {
+        this.eqPreAmpGain.disconnect(this.postEqNode);
+        this.eqPreAmpGain.connect(this.eqFilters[0]!);
+        this.eqFilters[this.eqFilters.length - 1]!.connect(this.postEqNode);
+      }
+      this.eqBypassed = bypass;
+    } catch {
+      // Ignore graph toggle mismatch
+    }
+  }
+
+  private cancelIdleSuspend(): void {
+    if (this.idleSuspendTimer !== null) {
+      globalThis.clearTimeout(this.idleSuspendTimer);
+      this.idleSuspendTimer = null;
+    }
+  }
+
+  private scheduleIdleSuspend(): void {
+    this.cancelIdleSuspend();
+    if (!this.ctx || typeof this.ctx.suspend !== 'function') return;
+    const capturedGen = this.lifecycleGeneration;
+    this.idleSuspendTimer = globalThis.setTimeout(() => {
+      this.idleSuspendTimer = null;
+      if (capturedGen !== this.lifecycleGeneration || !this.ctx) return;
+      if (this.crossfadeActive) return;
+      const anyPlaying =
+        this.decks && (!this.decks.A.el.paused || !this.decks.B.el.paused);
+      if (anyPlaying) return;
+      if (this.ctx.state === 'running') {
+        void this.ctx.suspend().catch(() => undefined);
+      }
+    }, IDLE_CTX_SUSPEND_MS);
   }
 
   private async loadPitchShifterWorklet(
@@ -325,13 +509,17 @@ export class LocalAudioEngine {
         outputChannelCount: [2],
       });
 
-      // Splice pitch shifter smoothly between mixBus and eqPreAmpGain
-      mixBus.disconnect(eqPreAmpGain);
-      mixBus.connect(node);
-      node.connect(eqPreAmpGain);
-
+      // Only splice pitch shifter when pitch shift is actually active
       this.pitchWorkletNode = node;
-      this.applyPitchShiftParam();
+      if (!shouldBypassPitchWorklet(this.speedFx)) {
+        mixBus.disconnect(eqPreAmpGain);
+        mixBus.connect(node);
+        node.connect(eqPreAmpGain);
+        this.pitchWorkletConnected = true;
+        this.applyPitchShiftParam();
+      } else {
+        this.pitchWorkletConnected = false;
+      }
     } catch (err) {
       this.emitDiagnostic({
         stage: 'audio-context',
@@ -766,6 +954,7 @@ export class LocalAudioEngine {
           deck.lastKnownPositionMs = pos;
         }
         if (!this.lowPowerRenderBypass) {
+          this.notifyPositionListeners(pos, dur, false);
           this.callbacks.onTimeUpdate?.(pos, dur);
         }
         this.evaluateDeckTransitions(deck, pos, dur);
@@ -823,6 +1012,7 @@ export class LocalAudioEngine {
         const dur = Number.isFinite(el.duration) ? Math.round(el.duration * 1000) : 0;
         deck.lastKnownPositionMs = pos;
         this.callbacks.onBufferingChange?.(false);
+        this.notifyPositionListeners(pos, dur, true);
         if (!this.lowPowerRenderBypass) {
           this.callbacks.onTimeUpdate?.(pos, dur);
         }
@@ -836,6 +1026,7 @@ export class LocalAudioEngine {
       () => {
         if (deck.sessionId === 0 || deck.sessionId !== this.activeSessionId) return;
         this.clearBufferingDebounce();
+        this.cancelIdleSuspend();
         this.restoreSeekGain(0.014);
         deck.retryAttempt = 0;
         this.callbacks.onBufferingChange?.(false);
@@ -869,6 +1060,26 @@ export class LocalAudioEngine {
       },
       sig,
     );
+
+    const emitMetadataDuration = () => {
+      if (deck.sessionId === 0 || deck.sessionId !== this.activeSessionId) return;
+      if (Number.isFinite(el.duration) && el.duration > 0) {
+        const pos =
+          el.paused && el.currentTime === 0 && deck.lastKnownPositionMs > 0
+            ? deck.lastKnownPositionMs
+            : Number.isFinite(el.currentTime)
+              ? Math.round(el.currentTime * 1000)
+              : 0;
+        const dur = Math.round(el.duration * 1000);
+        // One-shot metadata hydration must run even when unfocused/low-power so
+        // restored paused tracks always hydrate durationMs and unlock seeking.
+        this.notifyPositionListeners(pos, dur, true);
+        this.callbacks.onTimeUpdate?.(pos, dur);
+      }
+    };
+
+    el.addEventListener('loadedmetadata', emitMetadataDuration, sig);
+    el.addEventListener('durationchange', emitMetadataDuration, sig);
 
     el.addEventListener(
       'loadeddata',
@@ -942,6 +1153,9 @@ export class LocalAudioEngine {
         const eqPreAmpGain = ctx.createGain();
         eqPreAmpGain.gain.value = 1;
 
+        const postEqNode = ctx.createGain();
+        postEqNode.gain.value = 1;
+
         const filters: BiquadFilterNode[] = EQ_BAND_FREQUENCIES.map((freq, idx) => {
           const filter = ctx.createBiquadFilter();
           filter.frequency.value = freq;
@@ -960,20 +1174,12 @@ export class LocalAudioEngine {
         const masterVolumeGain = ctx.createGain();
         masterVolumeGain.gain.value = this.volumeToGain(this.targetVolume);
 
-        // Parallel studio room reverb bus (ConvolverNode + smooth wet/dry gains)
+        // Parallel studio room reverb bus — lazily created & disconnected when Reverb is off
         const reverbDryGain = ctx.createGain();
         reverbDryGain.gain.value = this.speedFx.reverbEnabled ? 0.86 : 1.0;
 
         const reverbWetGain = ctx.createGain();
         reverbWetGain.gain.value = this.speedFx.reverbEnabled ? 0.32 : 0.0;
-
-        const convolverNode = ctx.createConvolver();
-        convolverNode.normalize = true;
-        const ir = generateRoomImpulseResponse(ctx.sampleRate, 2.1, 2.6);
-        const irBuffer = ctx.createBuffer(2, ir.length, ctx.sampleRate);
-        irBuffer.copyToChannel(new Float32Array(ir.left), 0);
-        irBuffer.copyToChannel(new Float32Array(ir.right), 1);
-        convolverNode.buffer = irBuffer;
 
         // -1 dBTP soft-knee limiter to prevent digital clipping
         const limiter = ctx.createDynamicsCompressor();
@@ -993,18 +1199,20 @@ export class LocalAudioEngine {
           deck.gainNode = deckGain;
         }
 
-        mixBus.connect(eqPreAmpGain);
-        let chain: AudioNode = eqPreAmpGain;
-        for (const f of filters) {
-          chain.connect(f);
-          chain = f;
+        // Pre-chain the 15 biquad nodes internally; connect into main graph ONLY when non-flat
+        for (let i = 0; i < filters.length - 1; i += 1) {
+          filters[i]!.connect(filters[i + 1]!);
         }
-        // Split EQ output into dry + ConvolverNode wet reverb paths before master gain
-        chain.connect(reverbDryGain);
+        mixBus.connect(eqPreAmpGain);
+        const flatEq = isEqFlat(this.pendingEqBands);
+        if (flatEq) {
+          eqPreAmpGain.connect(postEqNode);
+        } else {
+          eqPreAmpGain.connect(filters[0]!);
+          filters[filters.length - 1]!.connect(postEqNode);
+        }
+        postEqNode.connect(reverbDryGain);
         reverbDryGain.connect(masterVolumeGain);
-        chain.connect(convolverNode);
-        convolverNode.connect(reverbWetGain);
-        reverbWetGain.connect(masterVolumeGain);
 
         const analyser = ctx.createAnalyser();
         analyser.fftSize = 256;
@@ -1018,16 +1226,24 @@ export class LocalAudioEngine {
         this.attachContextStateListener(ctx);
         this.mixBus = mixBus;
         this.eqPreAmpGain = eqPreAmpGain;
+        this.postEqNode = postEqNode;
         this.eqFilters = filters;
+        this.eqBypassed = flatEq;
         this.reverbDryGain = reverbDryGain;
         this.reverbWetGain = reverbWetGain;
-        this.convolverNode = convolverNode;
+        this.convolverNode = null;
+        this.reverbConnected = false;
         this.masterVolumeGain = masterVolumeGain;
         this.limiter = limiter;
         this.analyser = analyser;
         this.analyserBuffer = new Uint8Array(new ArrayBuffer(analyser.fftSize));
 
-        void this.loadPitchShifterWorklet(ctx, mixBus, eqPreAmpGain);
+        if (this.speedFx.reverbEnabled) {
+          this.applyReverbMix();
+        }
+        if (!shouldBypassPitchWorklet(this.speedFx)) {
+          void this.loadPitchShifterWorklet(ctx, mixBus, eqPreAmpGain);
+        }
 
         if (this.pendingEqBands.length > 0) {
           this.setEqBands(this.pendingEqBands);
@@ -1659,6 +1875,7 @@ export class LocalAudioEngine {
       this.mixBus?.disconnect();
       this.pitchWorkletNode?.disconnect();
       this.eqPreAmpGain?.disconnect();
+      this.postEqNode?.disconnect();
       for (const f of this.eqFilters) f.disconnect();
       this.reverbDryGain?.disconnect();
       this.reverbWetGain?.disconnect();
@@ -1669,13 +1886,18 @@ export class LocalAudioEngine {
     } catch {
       // Ignore disconnect errors during teardown
     }
+    this.cancelIdleSuspend();
     this.mixBus = null;
     this.pitchWorkletNode = null;
+    this.pitchWorkletConnected = false;
     this.eqPreAmpGain = null;
+    this.postEqNode = null;
     this.eqFilters = [];
+    this.eqBypassed = true;
     this.reverbDryGain = null;
     this.reverbWetGain = null;
     this.convolverNode = null;
+    this.reverbConnected = false;
     this.masterVolumeGain = null;
     this.limiter = null;
     this.analyser = null;
@@ -1702,14 +1924,17 @@ export class LocalAudioEngine {
         this.pauseTimer = null;
         if (capturedSessionId !== this.activeSessionId) return;
         active.el.pause();
+        this.scheduleIdleSuspend();
       }, 185);
     } else {
       active.el.pause();
+      this.scheduleIdleSuspend();
     }
   }
 
   async resume(): Promise<void> {
     if (!this.decks) return;
+    this.cancelIdleSuspend();
     const active = this.getActiveDeck();
     const capturedSessionId = this.activeSessionId;
     this.clearTimer('pauseTimer');
@@ -1742,6 +1967,7 @@ export class LocalAudioEngine {
 
     this.resetDeckElement(this.decks.A);
     this.resetDeckElement(this.decks.B);
+    this.scheduleIdleSuspend();
     this.callbacks.onBufferingChange?.(false);
   }
 
@@ -1772,6 +1998,7 @@ export class LocalAudioEngine {
       active.el.currentTime = sec;
     }
     active.lastKnownPositionMs = Math.round(active.el.currentTime * 1000);
+    this.notifyPositionListeners(active.lastKnownPositionMs, this.getDurationMs(), true);
     // Allow pre-buffer re-check if seeking back earlier in track
     if (
       Number.isFinite(active.el.duration) &&
@@ -1798,6 +2025,7 @@ export class LocalAudioEngine {
     }
 
     if (this.eqFilters.length === 0) return;
+    this.updateEqGraphBypass(isEqFlat(bands));
     const now = this.ctx?.currentTime ?? 0;
     for (const b of bands) {
       const node = this.eqFilters[b.band];

@@ -62,6 +62,7 @@ const DEFAULT_SPEED_FX: SpeedFxPrefs = {
 };
 
 let latestColorRequestId = 0;
+let pendingPastelTrack: Track | null | undefined = undefined;
 let lyricsAbortController: AbortController | null = null;
 let localQueueIdSeq = 0;
 let localSessionId = 0;
@@ -168,7 +169,13 @@ function makeLocalQueueId(): string {
 }
 
 function withQueueItemId(track: Track): Track {
-  return track.queueItemId ? track : { ...track, queueItemId: makeLocalQueueId() };
+  const normalized =
+    track.isStream && (track.durationMs > 0 || track.source !== 'youtube')
+      ? { ...track, isStream: false, isSeekable: true }
+      : track;
+  return normalized.queueItemId
+    ? normalized
+    : { ...normalized, queueItemId: makeLocalQueueId() };
 }
 
 function sumDuration(tracks: Track[]): number {
@@ -196,6 +203,7 @@ interface PlayerStoreState {
   displayPositionMs: number;
   isScrubbing: boolean;
   scrubPositionMs: number;
+  lastSeekAt: number;
 
   pastelTheme: PastelAccentTheme;
   pastelArtworkKey: string | null;
@@ -213,6 +221,7 @@ interface PlayerStoreState {
   handleRemoteCommand: (cmd: RemoteCommandPayload) => Promise<void>;
   restoreSavedSession: () => Promise<void>;
   flushOnClose: () => void;
+  prepareForProfileSwitch: (options?: { skipPersist?: boolean }) => Promise<void>;
   tickPosition: () => void;
   syncPositionNow: () => void;
 
@@ -256,6 +265,7 @@ interface PlayerStoreState {
 
 export const usePlayerStore = create<PlayerStoreState>((set, get) => {
   let pendingSeekLock: { targetMs: number; expiresAt: number } | null = null;
+  let lastZustandPosCommitAt = 0;
 
   const pushSyncToBridge = (player: PlayerState, queue: QueueState, force = false) => {
     if (!socketClient.isConnected()) return;
@@ -266,6 +276,13 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
   };
 
   const refreshPastelForTrack = (track: Track | null) => {
+    const ui = useUiStore.getState();
+    const docHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+    if (ui.isLowPowerMode || docHidden) {
+      pendingPastelTrack = track;
+      return;
+    }
+    pendingPastelTrack = undefined;
     const rawArt = track?.artworkUrl ?? null;
     const resolvedArt = resolveArtworkUrl(rawArt, apiClient.getBaseUrl(), apiClient.getToken());
     const key = resolvedArt ?? '__default__';
@@ -742,15 +759,38 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         sessionId: localSessionId,
       });
       if (nextMachine === state.machine) return;
+      const trackHydrated =
+        nextMachine.currentTrack !== state.machine.currentTrack && nextMachine.currentTrack !== null;
+      const statusChanged = nextMachine.status !== state.machine.status;
+      const durChanged = Math.abs(nextMachine.durationMs - state.player.durationMs) >= 500;
+      const now = Date.now();
+      const shouldCommitStore =
+        trackHydrated || statusChanged || durChanged || now - lastZustandPosCommitAt >= 5000;
+
+      if (!shouldCommitStore) {
+        // Keep session persistence fed without waking Zustand/React subscribers at 4 Hz
+        if (state.bridgeConnected && nextMachine.status === 'playing') {
+          sessionPersistence.notifyPeriodic(buildCurrentSessionSnapshot());
+        }
+        return;
+      }
+
+      lastZustandPosCommitAt = now;
       const updated: PlayerState = {
         ...state.player,
+        ...(trackHydrated ? { currentTrack: nextMachine.currentTrack } : {}),
         positionMs: nextMachine.positionMs,
         durationMs: nextMachine.durationMs,
-        timestamp: Date.now(),
+        timestamp: now,
       };
+      const updatedQueue =
+        trackHydrated && state.queue.current && nextMachine.currentTrack
+          ? { ...state.queue, current: nextMachine.currentTrack }
+          : state.queue;
       set({
         machine: nextMachine,
         player: updated,
+        ...(updatedQueue !== state.queue ? { queue: updatedQueue } : {}),
         ...(state.isScrubbing ? {} : { displayPositionMs: nextMachine.positionMs }),
       });
       pushSyncToBridge(updated, state.queue, false);
@@ -823,6 +863,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     displayPositionMs: 0,
     isScrubbing: false,
     scrubPositionMs: 0,
+    lastSeekAt: 0,
 
     pastelTheme: DEFAULT_PASTEL_THEME,
     pastelArtworkKey: '__default__',
@@ -1002,6 +1043,61 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       }
     },
 
+    prepareForProfileSwitch: async (options = {}) => {
+      // 1. Cancel any pending queue pre-resolves or autoplay fetches for the outgoing profile
+      cancelPendingQueuePreResolve();
+      pendingAutoplayFetch = null;
+      prebufferedTarget = null;
+      pendingSeekLock = null;
+
+      // 2. Flush outgoing profile's exact listened time & session snapshot BEFORE swapping active profile
+      if (!options.skipPersist && get().bridgeConnected) {
+        const listeningCommit = listeningTracker.flush(true);
+        const snapshot = buildCurrentSessionSnapshot();
+        await Promise.allSettled([
+          listeningCommit
+            ? apiClient.commitListeningSession(listeningCommit)
+            : Promise.resolve(),
+          apiClient.savePlaybackSession(snapshot),
+        ]);
+      } else {
+        listeningTracker.flush(true);
+      }
+
+      // 3. Stop audio engine cleanly, reset state machine to idle (clears Windows SMTC),
+      //    and allow restoreSavedSession() to hydrate the incoming profile paused at its timestamp.
+      localSessionId += 1;
+      localAudioEngine.stop();
+      sessionRestoredOnce = false;
+      const nextMachine = transitionPlayerMachine(get().machine, { type: 'STOP' });
+      const idlePlayer: PlayerState = {
+        ...createInitialPlayer(),
+        connected: get().bridgeConnected,
+        volume: get().player.volume,
+        stateVersion: get().player.stateVersion + 1,
+        timestamp: Date.now(),
+      };
+      const emptyQueue: QueueState = {
+        current: null,
+        upcoming: [],
+        previous: [],
+        totalDurationMs: 0,
+        stateVersion: get().queue.stateVersion + 1,
+      };
+      set({
+        machine: nextMachine,
+        player: idlePlayer,
+        queue: emptyQueue,
+        displayPositionMs: 0,
+        isScrubbing: false,
+        scrubPositionMs: 0,
+        lyrics: null,
+        lyricsLoading: false,
+        lyricsTrackKey: null,
+      });
+      get().syncTray();
+    },
+
     setBridgeConnected: (connected) => {
       set({ bridgeConnected: connected });
       get().syncTray();
@@ -1048,6 +1144,11 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     },
 
     syncPositionNow: () => {
+      if (pendingPastelTrack !== undefined) {
+        const deferred = pendingPastelTrack;
+        pendingPastelTrack = undefined;
+        refreshPastelForTrack(deferred);
+      }
       const { isScrubbing, player } = get();
       if (isScrubbing) return;
       const pos = localAudioEngine.getPositionMs();
@@ -1197,10 +1298,17 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
 
     seekTo: async (positionMs) => {
       const clamped = Math.max(0, Math.round(positionMs));
-      pendingSeekLock = { targetMs: clamped, expiresAt: Date.now() + 450 };
+      const now = Date.now();
+      pendingSeekLock = { targetMs: clamped, expiresAt: now + 450 };
+      lastZustandPosCommitAt = now;
       listeningTracker.onSeek();
       localAudioEngine.seek(clamped);
-      set({ isScrubbing: false, displayPositionMs: clamped, scrubPositionMs: clamped });
+      set({
+        isScrubbing: false,
+        displayPositionMs: clamped,
+        scrubPositionMs: clamped,
+        lastSeekAt: now,
+      });
       dispatchMachine(
         { type: 'SEEK', positionMs: clamped, sessionId: localSessionId },
         undefined,

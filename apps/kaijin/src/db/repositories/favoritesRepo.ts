@@ -1,5 +1,6 @@
-import { desc, sql } from 'drizzle-orm';
+import { desc, eq, sql } from 'drizzle-orm';
 import {
+  DEFAULT_PROFILE_ID,
   getEquivalentTrackIds,
   parseCanonicalTrackId,
   SearchSourceSchema,
@@ -16,12 +17,17 @@ function normalizeSource(raw: string): SearchSource {
 }
 
 export class FavoritesRepository {
-  constructor(private readonly client: DbClient) {}
+  constructor(
+    private readonly client: DbClient,
+    private readonly getActiveProfileId: () => string = () => DEFAULT_PROFILE_ID,
+  ) {}
 
   list(): FavoriteEntry[] {
+    const pid = this.getActiveProfileId();
     const rows = this.client.db
       .select()
       .from(favorites)
+      .where(eq(favorites.profileId, pid))
       .orderBy(desc(favorites.favoritedAt))
       .all();
 
@@ -31,8 +37,8 @@ export class FavoritesRepository {
       title: row.title,
       author: row.author,
       durationMs: row.durationMs,
-      isStream: row.durationMs === 0,
-      isSeekable: row.durationMs > 0,
+      isStream: false,
+      isSeekable: true,
       uri: row.uri,
       artworkUrl: row.artworkUrl,
       source: normalizeSource(row.source),
@@ -42,21 +48,24 @@ export class FavoritesRepository {
   }
 
   isFavorited(trackIdentifier: string): boolean {
+    const pid = this.getActiveProfileId();
     const variants = getEquivalentTrackIds(trackIdentifier);
     if (variants.length === 0) return false;
     const placeholders = variants.map(() => '?').join(', ');
     const row = this.client.sqlite
       .prepare<string[], { track_identifier: string }>(
-        `SELECT track_identifier FROM favorites WHERE track_identifier IN (${placeholders}) LIMIT 1`,
+        `SELECT track_identifier FROM favorites WHERE profile_id = ? AND track_identifier IN (${placeholders}) LIMIT 1`,
       )
-      .get(...variants);
+      .get(pid, ...variants);
     return Boolean(row);
   }
 
   getIdentifierSet(): Set<string> {
+    const pid = this.getActiveProfileId();
     const rows = this.client.db
       .select({ id: favorites.trackIdentifier })
       .from(favorites)
+      .where(eq(favorites.profileId, pid))
       .all();
     const out = new Set<string>();
     for (const r of rows) {
@@ -69,21 +78,24 @@ export class FavoritesRepository {
   }
 
   toggle(track: Track): { isFavorited: boolean; item?: FavoriteEntry } {
+    const pid = this.getActiveProfileId();
     const variants = getEquivalentTrackIds(track.identifier);
     const placeholders = variants.map(() => '?').join(', ');
     const existing =
       variants.length > 0
         ? this.client.sqlite
             .prepare<string[], { track_identifier: string }>(
-              `SELECT track_identifier FROM favorites WHERE track_identifier IN (${placeholders}) LIMIT 1`,
+              `SELECT track_identifier FROM favorites WHERE profile_id = ? AND track_identifier IN (${placeholders}) LIMIT 1`,
             )
-            .get(...variants)
+            .get(pid, ...variants)
         : undefined;
 
     if (existing) {
       this.client.sqlite
-        .prepare<string[]>(`DELETE FROM favorites WHERE track_identifier IN (${placeholders})`)
-        .run(...variants);
+        .prepare<string[]>(
+          `DELETE FROM favorites WHERE profile_id = ? AND track_identifier IN (${placeholders})`,
+        )
+        .run(pid, ...variants);
       return { isFavorited: false };
     }
 
@@ -93,6 +105,7 @@ export class FavoritesRepository {
     this.client.db
       .insert(favorites)
       .values({
+        profileId: pid,
         trackIdentifier: track.identifier,
         trackEncoded: track.encoded,
         title: track.title,
@@ -125,9 +138,11 @@ export class FavoritesRepository {
   }
 
   count(): number {
+    const pid = this.getActiveProfileId();
     const row = this.client.db
       .select({ count: sql<number>`count(*)` })
       .from(favorites)
+      .where(eq(favorites.profileId, pid))
       .get();
     return Number(row?.count ?? 0);
   }

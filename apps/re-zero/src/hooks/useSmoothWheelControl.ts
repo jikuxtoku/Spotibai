@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { animationScheduler } from '@/lib/animationScheduler';
 import {
   mapWheelInputDelta,
   snapToStep,
@@ -34,6 +35,7 @@ export function useSmoothWheelControl(options: SmoothWheelControlOptions) {
     onCommit,
   } = options;
 
+  const taskId = `smooth-wheel:${useId()}`;
   const [displayValue, setDisplayValue] = useState<number>(value);
   const [isDragging, setIsDragging] = useState(false);
 
@@ -42,17 +44,12 @@ export function useSmoothWheelControl(options: SmoothWheelControlOptions) {
   const velocityRef = useRef<number>(0);
   const lastCommittedRef = useRef<number>(value);
   const lastCommitAtRef = useRef<number>(0);
-  const rafRef = useRef<number | null>(null);
-  const lastFrameAtRef = useRef<number>(0);
   const onCommitRef = useRef(onCommit);
   onCommitRef.current = onCommit;
 
   const stopLoop = useCallback(() => {
-    if (rafRef.current !== null) {
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-    }
-  }, []);
+    animationScheduler.unregister(taskId);
+  }, [taskId]);
 
   const maybeCommit = useCallback(
     (candidate: number, force = false) => {
@@ -68,7 +65,6 @@ export function useSmoothWheelControl(options: SmoothWheelControlOptions) {
   );
 
   const ensureLoop = useCallback(() => {
-    if (rafRef.current !== null) return;
     if (typeof document !== 'undefined' && document.hidden) {
       const snapped = snapToStep(targetRef.current, min, max, step, defaultValue);
       currentRef.current = snapped;
@@ -79,38 +75,33 @@ export function useSmoothWheelControl(options: SmoothWheelControlOptions) {
       return;
     }
 
-    lastFrameAtRef.current = performance.now();
-    const tick = (now: number) => {
-      const dt = now - lastFrameAtRef.current;
-      lastFrameAtRef.current = now;
+    animationScheduler.register(taskId, {
+      allowInLowPower: true,
+      onFrame: (_now, dt) => {
+        const res = stepSpringWheel(currentRef.current, targetRef.current, velocityRef.current, dt, {
+          min,
+          max,
+          stiffness: 280,
+          damping: 31,
+        });
 
-      const res = stepSpringWheel(currentRef.current, targetRef.current, velocityRef.current, dt, {
-        min,
-        max,
-        stiffness: 280,
-        damping: 31,
-      });
+        currentRef.current = res.value;
+        velocityRef.current = res.velocity;
+        setDisplayValue(res.value);
+        maybeCommit(res.value, res.settled);
 
-      currentRef.current = res.value;
-      velocityRef.current = res.velocity;
-      setDisplayValue(res.value);
-      maybeCommit(res.value, res.settled);
-
-      if (res.settled) {
-        rafRef.current = null;
-        const snapped = snapToStep(targetRef.current, min, max, step, defaultValue);
-        targetRef.current = snapped;
-        currentRef.current = snapped;
-        setDisplayValue(snapped);
-        maybeCommit(snapped, true);
-        return;
-      }
-
-      rafRef.current = requestAnimationFrame(tick);
-    };
-
-    rafRef.current = requestAnimationFrame(tick);
-  }, [min, max, step, defaultValue, maybeCommit]);
+        if (res.settled) {
+          const snapped = snapToStep(targetRef.current, min, max, step, defaultValue);
+          targetRef.current = snapped;
+          currentRef.current = snapped;
+          setDisplayValue(snapped);
+          maybeCommit(snapped, true);
+          return false;
+        }
+        return true;
+      },
+    });
+  }, [taskId, min, max, step, defaultValue, maybeCommit]);
 
   // Sync external value changes (e.g., preset pills, Reset, keyboard, -/+ buttons)
   useEffect(() => {

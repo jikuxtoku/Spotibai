@@ -102,6 +102,22 @@ export class PlayerController extends EventEmitter<PlayerControllerEvents> {
     this.lanRemoteToggleHandler = handler;
   }
 
+  /**
+   * Resets transient playback, queue, and search caches cleanly on active profile switch.
+   */
+  resetForProfileSwitch(): void {
+    this.memSearchCache.clear();
+    this.inFlightSearches.clear();
+    this.playerState = createEmptyPlayerState();
+    this.queueState = createEmptyQueueState();
+    this.playerState.volume = this.getDefaultVolume();
+    this.playerState.filters = this.deps.filterManager.getFiltersState();
+    this.bumpStateVersion();
+    this.emit('playerUpdate', this.getPlayerState());
+    this.emit('queueUpdate', this.getQueueState());
+    this.emit('settingsUpdate', this.getSettings());
+  }
+
   getAudioEngineStatus(): AudioEngineStatus {
     return this.deps.audioSourceService.getStatus();
   }

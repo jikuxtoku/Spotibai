@@ -4,6 +4,7 @@ export * from './schemas/track.js';
 export * from './schemas/player.js';
 export * from './schemas/library.js';
 export * from './schemas/settings.js';
+export * from './schemas/profile.js';
 export * from './schemas/discovery.js';
 export * from './schemas/diagnostics.js';
 export * from './schemas/remote.js';

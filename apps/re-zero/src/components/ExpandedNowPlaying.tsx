@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   ChevronDown,
@@ -16,14 +16,93 @@ import {
   SkipForward,
 } from 'lucide-react';
 import {
+  type Track,
   sanitizeArtistName,
   sanitizeTrackTitle,
 } from '@kaijin-re-zero/shared';
 import { formatSourceLabel, formatTime } from '@/lib/format';
+import { localAudioEngine } from '@/lib/localAudioEngine';
 import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlayerStore } from '@/store/usePlayerStore';
 import { isDarkTheme, useUiStore } from '@/store/useUiStore';
 import { ArtworkImage } from './ArtworkImage';
+
+interface ExpandedSeekBarProps {
+  track: Track;
+  durationMs: number;
+  fallbackPosMs: number;
+  onCommitSeek: (positionMs: number) => void;
+}
+
+const ExpandedSeekBar: React.FC<ExpandedSeekBarProps> = ({
+  track,
+  durationMs,
+  fallbackPosMs,
+  onCommitSeek,
+}) => {
+  const [livePosMs, setLivePosMs] = useState(fallbackPosMs);
+  const [draftSeekMs, setDraftSeekMs] = useState<number | null>(null);
+  const draftRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setLivePosMs(fallbackPosMs);
+  }, [fallbackPosMs, track.identifier]);
+
+  useEffect(() => {
+    return localAudioEngine.subscribePosition((pos) => {
+      if (draftRef.current === null) {
+        setLivePosMs(pos);
+      }
+    });
+  }, []);
+
+  const shownMs = draftSeekMs !== null ? draftSeekMs : livePosMs;
+  const ratio =
+    track.isStream ? 1 : durationMs > 0 ? Math.max(0, Math.min(1, shownMs / durationMs)) : 0;
+
+  const commitDraft = () => {
+    const val = draftRef.current;
+    if (val === null) return;
+    draftRef.current = null;
+    setDraftSeekMs(null);
+    setLivePosMs(val);
+    onCommitSeek(val);
+  };
+
+  return (
+    <div className="mt-5">
+      <div className="relative flex items-center">
+        <div className="pointer-events-none absolute inset-x-0 h-1.5 overflow-hidden rounded-full bg-black/[0.1] dark:bg-white/[0.14]">
+          <div
+            className="h-full w-full origin-left rounded-full bg-[#111111] dark:bg-[#F5F5F7]"
+            style={{ transform: `scaleX(${ratio})` }}
+          />
+        </div>
+        <input
+          type="range"
+          min={0}
+          max={Math.max(1, durationMs)}
+          value={Math.min(shownMs, Math.max(1, durationMs))}
+          disabled={track.isStream || !track.isSeekable}
+          onChange={(e) => {
+            const next = Number(e.target.value);
+            draftRef.current = next;
+            setDraftSeekMs(next);
+          }}
+          onPointerUp={commitDraft}
+          onKeyUp={commitDraft}
+          onBlur={commitDraft}
+          aria-label="Seek track position"
+          className="rz-range relative z-10 w-full"
+        />
+      </div>
+      <div className="mt-1.5 flex items-center justify-between text-[11.5px] font-medium tabular-nums text-[#6E6E73] dark:text-[#98989F]">
+        <span>{track.isStream ? 'LIVE' : formatTime(shownMs)}</span>
+        <span>{track.isStream ? 'STREAM' : formatTime(durationMs)}</span>
+      </div>
+    </div>
+  );
+};
 
 export const ExpandedNowPlaying: React.FC = () => {
   const open = useUiStore((s) => s.expandedNowPlayingOpen);
@@ -102,9 +181,6 @@ export const ExpandedNowPlaying: React.FC = () => {
       });
     }
   }, [open, activeLineIndex, performanceMode]);
-
-  const progressPercent =
-    durationMs > 0 ? Math.max(0, Math.min(100, (displayPositionMs / durationMs) * 100)) : 0;
 
   return (
     <AnimatePresence>
@@ -219,31 +295,13 @@ export const ExpandedNowPlaying: React.FC = () => {
                     </motion.button>
                   </div>
 
-                  {/* Interactive seek bar */}
-                  <div className="mt-5">
-                    <div className="relative flex items-center">
-                      <div className="pointer-events-none absolute inset-x-0 h-1.5 overflow-hidden rounded-full bg-black/[0.1] dark:bg-white/[0.14]">
-                        <div
-                          className="h-full rounded-full bg-[#111111] dark:bg-[#F5F5F7]"
-                          style={{ width: `${track.isStream ? 100 : progressPercent}%` }}
-                        />
-                      </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={Math.max(1, durationMs)}
-                        value={Math.min(displayPositionMs, durationMs)}
-                        disabled={track.isStream || !track.isSeekable}
-                        onChange={(e) => void seekTo(Number(e.target.value))}
-                        aria-label="Seek track position"
-                        className="rz-range relative z-10 w-full"
-                      />
-                    </div>
-                    <div className="mt-1.5 flex items-center justify-between text-[11.5px] font-medium tabular-nums text-[#6E6E73] dark:text-[#98989F]">
-                      <span>{track.isStream ? 'LIVE' : formatTime(displayPositionMs)}</span>
-                      <span>{track.isStream ? 'STREAM' : formatTime(durationMs)}</span>
-                    </div>
-                  </div>
+                  {/* Interactive seek bar (draft-only during drag; commits 1 seek on release) */}
+                  <ExpandedSeekBar
+                    track={track}
+                    durationMs={durationMs}
+                    fallbackPosMs={displayPositionMs}
+                    onCommitSeek={(ms) => void seekTo(ms)}
+                  />
 
                   {/* Primary transport controls */}
                   <div className="mt-4 flex items-center justify-between">
@@ -327,7 +385,7 @@ export const ExpandedNowPlaying: React.FC = () => {
               </div>
 
               {/* Right column: Synced Karaoke-Style Lyrics (LRCLIB) */}
-              <div className="rz-glass-blur lg:col-span-7 flex min-h-0 flex-col overflow-hidden rounded-[22px] border border-black/[0.06] bg-white/60 p-6 backdrop-blur-md dark:border-white/[0.08] dark:bg-white/[0.035]">
+              <div className="lg:col-span-7 flex min-h-0 flex-col overflow-hidden rounded-[22px] border border-black/[0.06] bg-white/75 p-6 dark:border-white/[0.08] dark:bg-white/[0.045]">
                 <div className="flex items-center justify-between pb-4 border-b border-black/[0.06] dark:border-white/[0.08]">
                   <div className="flex items-center gap-2">
                     <h3 className="text-[14px] font-semibold text-[#111111] dark:text-[#F5F5F7]">

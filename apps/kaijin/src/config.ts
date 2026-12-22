@@ -169,7 +169,7 @@ export function loadConfig(overrides: KaijinConfigOverrides = {}): KaijinConfig 
 
   return {
     repoRoot: REPO_ROOT,
-    version: '2.0.1',
+    version: '2.1.0',
 
     bridgeHost: overrides.bridgeHost ?? parsed.BRIDGE_HOST,
     bridgePort: overrides.bridgePort ?? parsed.BRIDGE_PORT,

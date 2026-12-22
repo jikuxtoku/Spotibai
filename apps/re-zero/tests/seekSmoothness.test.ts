@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { LocalAudioEngine } from '../src/lib/localAudioEngine.ts';
+import {
+  createInitialMachineState,
+  transitionPlayerMachine,
+} from '../src/lib/playerStateMachine.ts';
 
 class MockSeekAudioElement {
   crossOrigin = '';
@@ -149,6 +153,75 @@ describe('LocalAudioEngine seek smoothness & buffering debounce', () => {
       activeEl.emit('playing');
       assert.equal(bufferingEvents[bufferingEvents.length - 1], false);
       assert.equal(hints[hints.length - 1], 'playing');
+    } finally {
+      engine.destroy();
+      (globalThis as unknown as { Audio: unknown }).Audio = origAudio;
+    }
+  });
+
+  it('hydrates finite duration on loadedmetadata/durationchange even when unfocused and preserves paused restore position', async () => {
+    const created: MockSeekAudioElement[] = [];
+    const origAudio = globalThis.Audio;
+    (globalThis as unknown as { Audio: unknown }).Audio = class extends MockSeekAudioElement {
+      constructor() {
+        super();
+        created.push(this);
+      }
+    };
+
+    const engine = new LocalAudioEngine();
+    const updates: Array<{ pos: number; dur: number }> = [];
+
+    try {
+      engine.setLowPowerRenderBypass(true);
+      engine.setCallbacks({
+        onTimeUpdate: (pos, dur) => updates.push({ pos, dur }),
+      });
+
+      await engine.loadPausedAt('http://127.0.0.1:4789/api/audio/stream?identifier=yt:NKSqoIGYzGY', 3180);
+      const activeEl = created[0]!;
+      activeEl.duration = 216;
+      activeEl.currentTime = 0;
+      activeEl.emit('loadedmetadata');
+
+      assert.equal(updates.length >= 1, true);
+      assert.equal(updates[0]!.pos, 3180);
+      assert.equal(updates[0]!.dur, 216_000);
+
+      // Verify state machine hydrates stale isStream:true / durationMs:0 while staying paused
+      const staleTrack = {
+        encoded: '',
+        identifier: 'yt:NKSqoIGYzGY',
+        title: 'Machine Love',
+        author: 'Jamie Paige',
+        durationMs: 0,
+        isStream: true,
+        isSeekable: false,
+        uri: 'https://music.youtube.com/watch?v=NKSqoIGYzGY',
+        artworkUrl: null,
+        source: 'ytmusic' as const,
+        localPath: null,
+      };
+      let machine = createInitialMachineState();
+      machine = transitionPlayerMachine(machine, {
+        type: 'LOAD_PAUSED_AT',
+        track: staleTrack,
+        positionMs: 3180,
+        sessionId: 1,
+      });
+      machine = transitionPlayerMachine(machine, {
+        type: 'TIME_UPDATE',
+        positionMs: 3180,
+        durationMs: 216_000,
+        sessionId: 1,
+      });
+
+      assert.equal(machine.status, 'paused');
+      assert.equal(machine.positionMs, 3180);
+      assert.equal(machine.durationMs, 216_000);
+      assert.equal(machine.currentTrack?.durationMs, 216_000);
+      assert.equal(machine.currentTrack?.isStream, false);
+      assert.equal(machine.currentTrack?.isSeekable, true);
     } finally {
       engine.destroy();
       (globalThis as unknown as { Audio: unknown }).Audio = origAudio;

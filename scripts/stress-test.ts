@@ -279,6 +279,37 @@ async function main(): Promise<void> {
       }
     }
 
+    // Dedicated Multi-User Profile rapid switch stress phase (55 switches)
+    const profileSwitchCount = parseArgInt('profile-switches', 'STRESS_PROFILE_SWITCHES', 55);
+    console.log(`\nRunning rapid profile switch stress phase (${profileSwitchCount} switches)...`);
+    const profileSwitchOk = await page.evaluate(async (switches: number) => {
+      const api = (
+        window as unknown as {
+          reZero?: {
+            profiles?: {
+              list: () => Promise<{ profiles: Array<{ id: string }>; activeProfileId: string }>;
+              create: (input: { name: string; avatarColor?: string }) => Promise<{
+                profile: { id: string };
+              }>;
+              switch: (id: string) => Promise<{ activeProfileId: string }>;
+            };
+          };
+        }
+      ).reZero?.profiles;
+      if (!api) return false;
+      const initial = await api.list();
+      const idA = initial.activeProfileId || initial.profiles[0]?.id;
+      const created = await api.create({ name: 'Stress Listener B', avatarColor: '#F472B6' });
+      const idB = created.profile.id;
+      for (let i = 0; i < switches; i += 1) {
+        const target = i % 2 === 0 ? idB : idA;
+        await api.switch(target);
+      }
+      return true;
+    }, profileSwitchCount);
+    console.log(`Profile switch phase: ${profileSwitchOk ? 'COMPLETED' : 'SKIPPED'}`);
+    await collectSample(totalCycles + profileSwitchCount);
+
     // Evaluate trend after warm-up (compare cycle >= sampleEvery to final cycle)
     const warmup = samples.length >= 2 ? samples[1] : samples[0];
     const final = samples[samples.length - 1];

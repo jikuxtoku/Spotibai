@@ -2,6 +2,15 @@
 
 All notable changes to **Spotibai** are documented in this file.
 
+## [2.1.0] - 2026-12-22
+
+### New & Improved
+- **Multi-User Profiles:** `"Who's listening?"` profile picker, top-left Quick Switcher, and isolated libraries, playlists, stats, themes, EQ, and recommendations per profile.
+- **CPU, GPU & VRAM Optimizations + Efficiency Mode:** Added **Efficiency Mode** (`Off / Automatic / On`) in tray & Settings, 0% idle/background GPU usage, pre-baked backgrounds & 2× texture tiles, 30 FPS water wave, virtualized track lists, and zero-thrash hover scrubbing.
+- **Gaming & Alt-Tab Smoothness Fixes:** Removed background PowerShell/C# probes on window blur, deferred Win32 Acrylic material transitions on Alt-Tab to eliminate freezes, and throttled background cache downloads while unfocused to prevent in-game lag spikes.
+
+---
+
 ## [2.0.1] - 2026-12-15
 
 ### Fixes

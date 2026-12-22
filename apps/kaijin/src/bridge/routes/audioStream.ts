@@ -3,6 +3,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 import type { FastifyInstance, FastifyReply } from 'fastify';
+import { Agent } from 'undici';
 import {
   parseCanonicalTrackId,
   type SearchSource,
@@ -22,7 +23,13 @@ import { createLogger } from '../../utils/logger.js';
 
 const log = createLogger('bridge:audio-stream');
 
+const upstreamAgent = new Agent({
+  keepAliveTimeout: 30_000,
+  connections: 8,
+});
+
 const UPSTREAM_CHUNK_BYTES = 2 * 1024 * 1024; // 2 MB (~100s of 160 kbps Opus in one fetch)
+const CAPPED_UPSTREAM_CHUNK_BYTES = 512 * 1024; // Safe 512 KB chunk for 1 MiB-capped fallback clients
 const PER_CHUNK_TIMEOUT_MS = 12_000;
 const RETRY_BACKOFF_MS = [200, 500] as const;
 const RETRYABLE_HTTP_STATUSES = new Set([403, 410, 416, 500, 502, 503]);
@@ -76,11 +83,20 @@ function isRefreshRequested(raw?: string): boolean {
   return raw === '1' || raw === 'true';
 }
 
-function buildBoundedRange(reqStart: number, reqEnd?: number, totalLength?: number): string {
+function getChunkBytesForStream(stream: Pick<ResolvedAudioStream, 'cappedAt1MiB'>): number {
+  return stream.cappedAt1MiB ? CAPPED_UPSTREAM_CHUNK_BYTES : UPSTREAM_CHUNK_BYTES;
+}
+
+function buildBoundedRange(
+  reqStart: number,
+  reqEnd?: number,
+  totalLength?: number,
+  chunkBytes: number = UPSTREAM_CHUNK_BYTES,
+): string {
   let end =
     reqEnd !== undefined
-      ? Math.min(reqEnd, reqStart + UPSTREAM_CHUNK_BYTES - 1)
-      : reqStart + UPSTREAM_CHUNK_BYTES - 1;
+      ? Math.min(reqEnd, reqStart + chunkBytes - 1)
+      : reqStart + chunkBytes - 1;
   if (totalLength && totalLength > 0 && reqStart < totalLength) {
     end = Math.min(end, totalLength - 1);
   }
@@ -351,18 +367,44 @@ export function registerAudioStreamRoutes(
       const target = buildStreamTarget(item.identifier, item.uri ?? undefined, item.source);
       if (!target) continue;
       const prefer = normalizePrefer(item.prefer);
-      deps.audioSourceService.preResolve(
-        {
-          identifier: item.identifier || target.canonicalTarget,
-          uri: item.uri ?? null,
-          source: target.resolvedSource ?? 'youtube',
-          title: item.title ?? '',
-          author: item.author ?? '',
-          durationMs: item.durationMs ?? 0,
-          isrc: item.isrc ?? null,
-        },
-        prefer,
-      );
+      const trackObj = {
+        identifier: item.identifier || target.canonicalTarget,
+        uri: item.uri ?? null,
+        source: target.resolvedSource ?? ('youtube' as SearchSource),
+        title: item.title ?? '',
+        author: item.author ?? '',
+        durationMs: item.durationMs ?? 0,
+        isrc: item.isrc ?? null,
+      };
+      deps.audioSourceService.preResolve(trackObj, prefer);
+
+      // For the immediate next queued track, also warm the RAM/disk cache in the background
+      // when foregrounded so skipping starts in <1ms; skip eager burst downloads while unfocused/gaming.
+      if (queued === 0 && deps.mediaCacheService && !deps.mediaCacheService.isBackgroundThrottled()) {
+        const diskKey = `${target.diskCacheKey}::${prefer}`;
+        if (
+          !deps.mediaCacheService.getHotAudioBuffer(diskKey) &&
+          !deps.mediaCacheService.getAudioEntry(diskKey)
+        ) {
+          const mediaCache = deps.mediaCacheService;
+          void deps.audioSourceService
+            .resolveStream(trackObj, { preferFormat: prefer })
+            .then((resolved) => {
+              if (!resolved.isHls && !resolved.cappedAt1MiB) {
+                mediaCache.cacheAudioInBackground(diskKey, resolved, {
+                  identifier: trackObj.identifier,
+                  title: trackObj.title,
+                  author: trackObj.author,
+                  artworkUrl: item.artworkUrl ?? null,
+                  durationMs: trackObj.durationMs > 0 ? trackObj.durationMs : undefined,
+                  uri: trackObj.uri ?? target.canonicalTarget,
+                  source: trackObj.source,
+                });
+              }
+            })
+            .catch(() => undefined);
+        }
+      }
       queued += 1;
     }
 
@@ -833,7 +875,7 @@ export function registerAudioStreamRoutes(
       }
     }
 
-    if (deps.mediaCacheService && !forceRefresh) {
+    if (deps.mediaCacheService && !forceRefresh && !resolved.cappedAt1MiB) {
       deps.mediaCacheService.cacheAudioInBackground(diskCacheKey, resolved, {
         identifier: identifier || target.canonicalTarget,
         title: hintTitle,
@@ -846,7 +888,12 @@ export function registerAudioStreamRoutes(
     }
 
     const fetchBoundedChunk = async (reqStart: number, reqEnd?: number): Promise<Response> => {
-      const rangeValue = buildBoundedRange(reqStart, reqEnd, resolved.contentLength);
+      const rangeValue = buildBoundedRange(
+        reqStart,
+        reqEnd,
+        resolved.contentLength,
+        getChunkBytesForStream(resolved),
+      );
       let lastRes: Response | null = null;
       let lastErr: unknown = null;
 
@@ -855,7 +902,12 @@ export function registerAudioStreamRoutes(
           throw requestAbort.signal.reason ?? new Error('Client disconnected');
         }
 
-        const currentRange = buildBoundedRange(reqStart, reqEnd, resolved.contentLength);
+        const currentRange = buildBoundedRange(
+          reqStart,
+          reqEnd,
+          resolved.contentLength,
+          getChunkBytesForStream(resolved),
+        );
         const chunkSignal = AbortSignal.any([
           requestAbort.signal,
           AbortSignal.timeout(PER_CHUNK_TIMEOUT_MS),
@@ -868,7 +920,8 @@ export function registerAudioStreamRoutes(
               Range: currentRange,
             },
             signal: chunkSignal,
-          });
+            dispatcher: upstreamAgent,
+          } as RequestInit & { dispatcher: Agent });
 
           if (!RETRYABLE_HTTP_STATUSES.has(res.status)) {
             const discoveredTotal = parseTotalFromContentRange(res.headers.get('content-range'));

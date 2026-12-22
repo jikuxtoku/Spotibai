@@ -1,10 +1,53 @@
 import { sql } from 'drizzle-orm';
-import { index, integer, real, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { index, integer, primaryKey, real, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+
+export const profiles = sqliteTable('profiles', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  avatarPath: text('avatar_path'),
+  avatarColor: text('avatar_color').notNull().default('#38BDF8'),
+  createdAt: text('created_at')
+    .notNull()
+    .default(sql`(datetime('now'))`),
+  lastUsedAt: text('last_used_at')
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
+export const profilePreferences = sqliteTable('profile_preferences', {
+  profileId: text('profile_id')
+    .primaryKey()
+    .references(() => profiles.id, { onDelete: 'cascade' }),
+  payloadJson: text('payload_json').notNull(),
+  updatedAt: text('updated_at')
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
+export const searchHistory = sqliteTable(
+  'search_history',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    profileId: text('profile_id')
+      .notNull()
+      .references(() => profiles.id, { onDelete: 'cascade' }),
+    query: text('query').notNull(),
+    source: text('source').notNull().default('all'),
+    searchedAt: text('searched_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [index('idx_search_history_profile_recent').on(table.profileId, table.searchedAt)],
+);
 
 export const listeningHistory = sqliteTable(
   'listening_history',
   {
     id: integer('id').primaryKey({ autoIncrement: true }),
+    profileId: text('profile_id')
+      .notNull()
+      .default('default')
+      .references(() => profiles.id, { onDelete: 'cascade' }),
     guildId: text('guild_id'),
     trackIdentifier: text('track_identifier').notNull(),
     trackEncoded: text('track_encoded').notNull(),
@@ -36,7 +79,11 @@ export const listeningHistory = sqliteTable(
 export const favorites = sqliteTable(
   'favorites',
   {
-    trackIdentifier: text('track_identifier').primaryKey(),
+    profileId: text('profile_id')
+      .notNull()
+      .default('default')
+      .references(() => profiles.id, { onDelete: 'cascade' }),
+    trackIdentifier: text('track_identifier').notNull(),
     trackEncoded: text('track_encoded').notNull(),
     title: text('title').notNull(),
     author: text('author').notNull(),
@@ -49,12 +96,19 @@ export const favorites = sqliteTable(
       .notNull()
       .default(sql`(datetime('now'))`),
   },
-  (table) => [index('idx_favorites_favorited_at').on(table.favoritedAt)],
+  (table) => [
+    primaryKey({ columns: [table.profileId, table.trackIdentifier] }),
+    index('idx_favorites_profile_favorited').on(table.profileId, table.favoritedAt),
+  ],
 );
 
 export const playlists = sqliteTable('playlists', {
   id: text('id').primaryKey(),
-  name: text('name').notNull().unique(),
+  profileId: text('profile_id')
+    .notNull()
+    .default('default')
+    .references(() => profiles.id, { onDelete: 'cascade' }),
+  name: text('name').notNull(),
   description: text('description'),
   coverUrl: text('cover_url'),
   sourceUrl: text('source_url'),
@@ -91,7 +145,9 @@ export const playlistTracks = sqliteTable(
 );
 
 export const eqPresets = sqliteTable('eq_presets', {
-  name: text('name').primaryKey(),
+  id: text('id').primaryKey(),
+  profileId: text('profile_id').references(() => profiles.id, { onDelete: 'cascade' }),
+  name: text('name').notNull(),
   bandsJson: text('bands_json').notNull(),
   isBuiltin: integer('is_builtin').notNull().default(0),
   updatedAt: text('updated_at')
@@ -139,23 +195,39 @@ export const queueSnapshots = sqliteTable('queue_snapshots', {
     .default(sql`(datetime('now'))`),
 });
 
-export const trackVolumes = sqliteTable('track_volumes', {
-  trackIdentifier: text('track_identifier').primaryKey(),
-  volume: integer('volume').notNull(),
-  updatedAt: text('updated_at')
-    .notNull()
-    .default(sql`(datetime('now'))`),
-});
+export const trackVolumes = sqliteTable(
+  'track_volumes',
+  {
+    profileId: text('profile_id')
+      .notNull()
+      .default('default')
+      .references(() => profiles.id, { onDelete: 'cascade' }),
+    trackIdentifier: text('track_identifier').notNull(),
+    volume: integer('volume').notNull(),
+    updatedAt: text('updated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [primaryKey({ columns: [table.profileId, table.trackIdentifier] })],
+);
 
-export const dailyMixCache = sqliteTable('daily_mix_cache', {
-  dateKey: text('date_key').primaryKey(),
-  subtitle: text('subtitle').notNull(),
-  seedArtistsJson: text('seed_artists_json').notNull().default('[]'),
-  tracksJson: text('tracks_json').notNull().default('[]'),
-  generatedAt: text('generated_at')
-    .notNull()
-    .default(sql`(datetime('now'))`),
-});
+export const dailyMixCache = sqliteTable(
+  'daily_mix_cache',
+  {
+    profileId: text('profile_id')
+      .notNull()
+      .default('default')
+      .references(() => profiles.id, { onDelete: 'cascade' }),
+    dateKey: text('date_key').notNull(),
+    subtitle: text('subtitle').notNull(),
+    seedArtistsJson: text('seed_artists_json').notNull().default('[]'),
+    tracksJson: text('tracks_json').notNull().default('[]'),
+    generatedAt: text('generated_at')
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (table) => [primaryKey({ columns: [table.profileId, table.dateKey] })],
+);
 
 export const localCache = sqliteTable(
   'local_cache',
@@ -194,6 +266,9 @@ export const spotifyMirrorCache = sqliteTable(
 );
 
 export const schema = {
+  profiles,
+  profilePreferences,
+  searchHistory,
   listeningHistory,
   favorites,
   playlists,

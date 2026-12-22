@@ -1,11 +1,14 @@
 import React, { useEffect, useRef } from 'react';
 import { usePrefersReducedMotion } from '@/components/LiquidMorph';
+import { animationScheduler } from '@/lib/animationScheduler';
 import { localAudioEngine } from '@/lib/localAudioEngine';
 import { useUiStore } from '@/store/useUiStore';
 
 export interface ProgressWaterWaveProps {
   /** Normalized playback progress [0..1]. */
   progress: number;
+  /** Optional mutable progress ref for zero-re-render scrubbing/playback updates. */
+  externalProgressRef?: React.MutableRefObject<number>;
   /** Whether audio is actively playing (calms down and stops rAF when false). */
   isPlaying: boolean;
   /** Primary wave stroke/fill RGB triplet (e.g. "34, 211, 238"). */
@@ -14,35 +17,43 @@ export interface ProgressWaterWaveProps {
   dark: boolean;
 }
 
+const WAVE_TASK_ID = 'progress-water-wave';
+const WAVE_MAX_FPS = 30;
+const WAVE_MAX_DPR = 1.5;
+
 /**
  * Audio-reactive fluid water wave across the filled portion of the playback progress bar.
- * - DPR capped at 2x
- * - Pauses & cancels rAF when hidden, unfocused/low-power, performanceMode, or reduced-motion
- * - Damps smoothly to a calm resting wave when paused and stops its rAF loop
- * - pointer-events-none so seeking accuracy is completely unaffected
+ * - Driven by shared `animationScheduler` capped at 30 FPS
+ * - Backing-store DPR capped at 1.5x with coalesced `ResizeObserver`
+ * - Cached `CanvasGradient` invalidated only on size/theme/accent change
+ * - Stops completely (0 frames) when paused, hidden, unfocused, off-screen, or in Efficiency Mode
  */
 export const ProgressWaterWave: React.FC<ProgressWaterWaveProps> = ({
   progress,
+  externalProgressRef,
   isPlaying,
   accentRgb,
   dark,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const progressRef = useRef(progress);
+  const internalProgressRef = useRef(progress);
   const isPlayingRef = useRef(isPlaying);
   const accentRef = useRef(accentRgb);
   const darkRef = useRef(dark);
+  const drawStaticRef = useRef<(() => void) | null>(null);
 
-  progressRef.current = Math.max(0, Math.min(1, Number.isFinite(progress) ? progress : 0));
+  internalProgressRef.current = Math.max(0, Math.min(1, Number.isFinite(progress) ? progress : 0));
   isPlayingRef.current = isPlaying;
   accentRef.current = accentRgb;
   darkRef.current = dark;
 
   const isLowPowerMode = useUiStore((s) => s.isLowPowerMode);
   const performanceMode = useUiStore((s) => s.performanceMode);
+  const efficiencyActive = useUiStore((s) => Boolean(s.efficiencyState?.active));
   const prefersReducedMotion = usePrefersReducedMotion();
 
-  const animationsDisabled = isLowPowerMode || performanceMode || prefersReducedMotion;
+  const animationsDisabled =
+    isLowPowerMode || performanceMode || efficiencyActive || prefersReducedMotion;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -52,16 +63,34 @@ export const ProgressWaterWave: React.FC<ProgressWaterWaveProps> = ({
 
     let width = 0;
     let height = 0;
-    let dpr = Math.min(2, window.devicePixelRatio || 1);
-    let rafId: number | null = null;
+    let dpr = Math.min(WAVE_MAX_DPR, window.devicePixelRatio || 1);
     let phase = 0;
     let smoothAmp = isPlayingRef.current ? 0.25 : 0;
-    let lastTs = 0;
     let disposed = false;
+    let inViewport = true;
+    let resizePending = false;
+    let cachedGrad: CanvasGradient | null = null;
+    let cachedGradKey = '';
+
+    const readProgress = () => {
+      const raw = externalProgressRef ? externalProgressRef.current : internalProgressRef.current;
+      return Math.max(0, Math.min(1, Number.isFinite(raw) ? raw : 0));
+    };
+
+    const getFrontGradient = (rgb: string, isDark: boolean): CanvasGradient => {
+      const key = `${height}|${rgb}|${isDark ? 'd' : 'l'}`;
+      if (cachedGrad && cachedGradKey === key) return cachedGrad;
+      const grad = ctx.createLinearGradient(0, Math.max(0, height * 0.62), 0, height);
+      grad.addColorStop(0, `rgba(${rgb}, ${isDark ? 0.22 : 0.18})`);
+      grad.addColorStop(1, `rgba(${rgb}, ${isDark ? 0.05 : 0.04})`);
+      cachedGrad = grad;
+      cachedGradKey = key;
+      return grad;
+    };
 
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
-      dpr = Math.min(2, window.devicePixelRatio || 1);
+      dpr = Math.min(WAVE_MAX_DPR, window.devicePixelRatio || 1);
       width = Math.max(1, Math.round(rect.width));
       height = Math.max(1, Math.round(rect.height));
       const targetW = Math.round(width * dpr);
@@ -69,27 +98,38 @@ export const ProgressWaterWave: React.FC<ProgressWaterWaveProps> = ({
       if (canvas.width !== targetW || canvas.height !== targetH) {
         canvas.width = targetW;
         canvas.height = targetH;
+        cachedGrad = null;
+        cachedGradKey = '';
       }
     };
 
     const drawFrame = (amp: number) => {
+      if (width <= 1 || height <= 1) return;
       ctx.save();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
 
-      const fillW = width * progressRef.current;
+      const fillW = width * readProgress();
       if (fillW < 2) {
         ctx.restore();
         return;
       }
 
-      // Clip strictly to the filled progress region
       ctx.beginPath();
       ctx.rect(0, 0, fillW, height);
       ctx.clip();
 
       const rgb = accentRef.current;
       const isDark = darkRef.current;
+
+      if (amp <= 0.002) {
+        // Ultra-cheap flat resting wash when paused/idle
+        const baseY = height * 0.8;
+        ctx.fillStyle = `rgba(${rgb}, ${isDark ? 0.12 : 0.10})`;
+        ctx.fillRect(0, baseY, fillW, height - baseY);
+        ctx.restore();
+        return;
+      }
 
       // Wave 1 (back, broader crest)
       const baseBackY = height * 0.72;
@@ -126,11 +166,7 @@ export const ProgressWaterWave: React.FC<ProgressWaterWaveProps> = ({
       }
       ctx.lineTo(fillW, height);
       ctx.closePath();
-
-      const grad = ctx.createLinearGradient(0, baseFrontY - ampFront - 4, 0, height);
-      grad.addColorStop(0, `rgba(${rgb}, ${isDark ? 0.22 : 0.18})`);
-      grad.addColorStop(1, `rgba(${rgb}, ${isDark ? 0.05 : 0.04})`);
-      ctx.fillStyle = grad;
+      ctx.fillStyle = getFrontGradient(rgb, isDark);
       ctx.fill();
 
       // Subtle liquid highlight line along the front crest
@@ -150,53 +186,53 @@ export const ProgressWaterWave: React.FC<ProgressWaterWaveProps> = ({
       ctx.restore();
     };
 
+    drawStaticRef.current = () => drawFrame(animationsDisabled ? 0 : smoothAmp);
+
+    let running = false;
     const stopLoop = () => {
-      if (rafId !== null) {
-        window.cancelAnimationFrame(rafId);
-        rafId = null;
-      }
-      lastTs = 0;
-    };
-
-    const tick = (ts: number) => {
-      rafId = null;
-      if (disposed || document.hidden || animationsDisabled) {
-        return;
-      }
-
-      const dt = lastTs > 0 ? Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000)) : 0.016;
-      lastTs = ts;
-
-      const playing = isPlayingRef.current;
-      const targetAmp = playing ? 0.16 + localAudioEngine.getAmplitude() * 0.84 : 0;
-      const response = playing ? 10 : 5.5;
-      smoothAmp += (targetAmp - smoothAmp) * (1 - Math.exp(-response * dt));
-
-      const speed = 1.15 + smoothAmp * 2.1;
-      phase = (phase + dt * speed) % (Math.PI * 200);
-
-      drawFrame(smoothAmp);
-
-      // Keep running while playing or while damping down to calm surface
-      if (playing || smoothAmp > 0.008) {
-        rafId = window.requestAnimationFrame(tick);
-      } else {
-        smoothAmp = 0;
-        drawFrame(0);
+      if (running) {
+        running = false;
+        animationScheduler.unregister(WAVE_TASK_ID);
       }
     };
 
     const startIfNeeded = () => {
       if (disposed) return;
-      if (document.hidden || animationsDisabled) {
+      if (document.hidden || !inViewport || animationsDisabled) {
         stopLoop();
         drawFrame(0);
         return;
       }
       if (isPlayingRef.current || smoothAmp > 0.008) {
-        if (rafId === null) {
-          lastTs = 0;
-          rafId = window.requestAnimationFrame(tick);
+        if (!running) {
+          running = true;
+          animationScheduler.register(WAVE_TASK_ID, {
+            maxFps: WAVE_MAX_FPS,
+            onFrame: (_now, dtMs) => {
+              if (disposed || document.hidden || !inViewport || animationsDisabled) {
+                running = false;
+                return false;
+              }
+              const dt = Math.min(0.05, Math.max(0.001, dtMs / 1000));
+              const playing = isPlayingRef.current;
+              const targetAmp = playing ? 0.16 + localAudioEngine.getAmplitude() * 0.84 : 0;
+              const response = playing ? 10 : 5.5;
+              smoothAmp += (targetAmp - smoothAmp) * (1 - Math.exp(-response * dt));
+
+              const speed = 1.15 + smoothAmp * 2.1;
+              phase = (phase + dt * speed) % (Math.PI * 200);
+
+              drawFrame(smoothAmp);
+
+              if (!playing && smoothAmp <= 0.008) {
+                smoothAmp = 0;
+                drawFrame(0);
+                running = false;
+                return false;
+              }
+              return true;
+            },
+          });
         }
       } else {
         drawFrame(0);
@@ -207,12 +243,32 @@ export const ProgressWaterWave: React.FC<ProgressWaterWaveProps> = ({
     startIfNeeded();
 
     const ro = new ResizeObserver(() => {
-      resize();
-      if (rafId === null) {
-        drawFrame(smoothAmp);
-      }
+      if (resizePending) return;
+      resizePending = true;
+      queueMicrotask(() => {
+        resizePending = false;
+        if (disposed) return;
+        resize();
+        if (!running) drawFrame(animationsDisabled ? 0 : smoothAmp);
+      });
     });
     ro.observe(canvas);
+
+    let io: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== 'undefined') {
+      io = new IntersectionObserver(
+        (entries) => {
+          inViewport = entries.some((e) => e.isIntersecting);
+          if (!inViewport) {
+            stopLoop();
+          } else {
+            startIfNeeded();
+          }
+        },
+        { threshold: 0 },
+      );
+      io.observe(canvas);
+    }
 
     const onVisChange = () => {
       if (document.hidden) {
@@ -225,43 +281,18 @@ export const ProgressWaterWave: React.FC<ProgressWaterWaveProps> = ({
 
     return () => {
       disposed = true;
+      drawStaticRef.current = null;
       stopLoop();
       ro.disconnect();
+      io?.disconnect();
       document.removeEventListener('visibilitychange', onVisChange);
     };
-  }, [animationsDisabled, isPlaying]);
+  }, [animationsDisabled, isPlaying, externalProgressRef]);
 
   // Redraw static resting wave when progress/theme changes while paused
   useEffect(() => {
     if (isPlaying && !animationsDisabled) return;
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const width = canvas.width / dpr;
-    const height = canvas.height / dpr;
-    if (width <= 1 || height <= 1) return;
-
-    ctx.save();
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, width, height);
-    const fillW = width * Math.max(0, Math.min(1, progress));
-    if (fillW >= 2) {
-      ctx.beginPath();
-      ctx.rect(0, 0, fillW, height);
-      ctx.clip();
-      const baseY = height * 0.8;
-      ctx.beginPath();
-      ctx.moveTo(0, height);
-      ctx.lineTo(0, baseY);
-      ctx.lineTo(fillW, baseY);
-      ctx.lineTo(fillW, height);
-      ctx.closePath();
-      ctx.fillStyle = `rgba(${accentRgb}, ${dark ? 0.12 : 0.10})`;
-      ctx.fill();
-    }
-    ctx.restore();
+    drawStaticRef.current?.();
   }, [progress, accentRgb, dark, isPlaying, animationsDisabled]);
 
   return (

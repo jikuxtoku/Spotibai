@@ -26,6 +26,7 @@ import { formatDurationSummary, formatTime } from '@/lib/format';
 import { usePlayerStore } from '@/store/usePlayerStore';
 import { useUiStore } from '@/store/useUiStore';
 import { ArtworkImage } from './ArtworkImage';
+import { VirtualTrackList } from './VirtualTrackList';
 
 interface SortableQueueRowProps {
   id: string;
@@ -85,7 +86,7 @@ const SortableQueueRow: React.FC<SortableQueueRowProps> = ({
         onClick={onJump}
         className="relative h-10 w-10 shrink-0 overflow-hidden rounded-lg"
       >
-        <ArtworkImage src={track.artworkUrl} alt={displayTitle} className="h-full w-full" iconSize={16} />
+        <ArtworkImage src={track.artworkUrl} alt={displayTitle} className="h-full w-full" iconSize={16} sizeHint="thumb" />
         <span className="absolute inset-0 flex items-center justify-center bg-black/40 text-white opacity-0 transition-opacity group-hover:opacity-100">
           <Play size={14} fill="currentColor" className="translate-x-[1px]" />
         </span>
@@ -313,12 +314,15 @@ export const QueueDrawer: React.FC = () => {
                       onDragEnd={handleDragEnd}
                     >
                       <SortableContext items={itemIds} strategy={verticalListSortingStrategy}>
-                        <div className="flex flex-col gap-0.5">
-                          {queue.upcoming.map((track, idx) => {
-                            const id = itemIds[idx];
+                        <VirtualTrackList
+                          items={queue.upcoming}
+                          itemHeight={54}
+                          overscan={8}
+                          getKey={(_track, idx) => itemIds[idx] ?? String(idx)}
+                          renderItem={(track, idx) => {
+                            const id = itemIds[idx] ?? String(idx);
                             return (
                               <SortableQueueRow
-                                key={id}
                                 id={id}
                                 track={track}
                                 index={idx}
@@ -336,8 +340,8 @@ export const QueueDrawer: React.FC = () => {
                                 }}
                               />
                             );
-                          })}
-                        </div>
+                          }}
+                        />
                       </SortableContext>
                     </DndContext>
                   )}
@@ -353,13 +357,16 @@ export const QueueDrawer: React.FC = () => {
                     </p>
                   </div>
                 ) : (
-                  <div className="flex flex-col gap-0.5">
-                    {queue.previous.map((track, idx) => {
+                  <VirtualTrackList
+                    items={queue.previous}
+                    itemHeight={56}
+                    overscan={8}
+                    getKey={(track, idx) => `${track.identifier}-${idx}`}
+                    renderItem={(track) => {
                       const prevTitle = sanitizeTrackTitle(track.title, track.author);
                       const prevAuthor = sanitizeArtistName(track.author);
                       return (
                         <button
-                          key={`${track.identifier}-${idx}`}
                           type="button"
                           onClick={() => void playTrack(track, 'now')}
                           className="group flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
@@ -370,6 +377,7 @@ export const QueueDrawer: React.FC = () => {
                               alt={prevTitle}
                               className="h-full w-full"
                               iconSize={16}
+                              sizeHint="thumb"
                             />
                             <span className="absolute inset-0 flex items-center justify-center bg-black/40 text-white opacity-0 transition-opacity group-hover:opacity-100">
                               <Play size={14} fill="currentColor" />
@@ -388,8 +396,8 @@ export const QueueDrawer: React.FC = () => {
                           </span>
                         </button>
                       );
-                    })}
-                  </div>
+                    }}
+                  />
                 )}
               </div>
             )}

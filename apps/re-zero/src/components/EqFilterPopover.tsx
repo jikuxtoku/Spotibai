@@ -370,7 +370,7 @@ const TickRulerSlider: React.FC<TickRulerSliderProps> = ({
                     ? undefined
                     : `translate3d(${(fracShift * 5).toFixed(2)}px, 0, 0)`,
                 }}
-                className={`rounded-full will-change-transform ${
+                className={`rounded-full ${
                   isCenter
                     ? 'h-6 w-[2.5px] bg-[#111111] dark:bg-[#F5F5F7]'
                     : isMajor

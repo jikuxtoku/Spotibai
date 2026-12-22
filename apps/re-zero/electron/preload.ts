@@ -1,11 +1,15 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
   AudioEngineStatus,
+  CreateProfileRequest,
   DesktopPreferences,
+  EfficiencyMode,
   HotkeysConfig,
+  Profile,
   SearchFilterSource,
   SearchResult,
   ThemeMode,
+  UpdateProfileRequest,
   YtDlpCheckUpdateResponse,
   YtDlpUpdateResponse,
 } from '@kaijin-re-zero/shared';
@@ -16,6 +20,7 @@ import type {
 } from './engineHost';
 import type { HotkeyAction, HotkeyRegisterResult } from './hotkeys';
 import type { MiniPlayerCommand, MiniPlayerStateSnapshot } from './miniWindow';
+import type { EfficiencyRuntimeState } from './powerController';
 
 type TrayAction = 'toggle' | 'next' | 'previous';
 
@@ -84,6 +89,56 @@ const reZeroApi = {
     set: (patch: Partial<DesktopPreferences>): Promise<DesktopPreferences> =>
       ipcRenderer.invoke('preferences:set', patch),
   },
+  efficiency: {
+    getState: (): Promise<EfficiencyRuntimeState> => ipcRenderer.invoke('efficiency:get-state'),
+    setMode: (mode: EfficiencyMode): Promise<EfficiencyRuntimeState> =>
+      ipcRenderer.invoke('efficiency:set-mode', mode),
+    onStateChange: (cb: (state: EfficiencyRuntimeState) => void): (() => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, state: EfficiencyRuntimeState) => {
+        cb(state);
+      };
+      ipcRenderer.on('efficiency:state-changed', listener);
+      return () => {
+        ipcRenderer.removeListener('efficiency:state-changed', listener);
+      };
+    },
+  },
+  profiles: {
+    list: (): Promise<{ profiles: Profile[]; activeProfileId: string }> =>
+      ipcRenderer.invoke('profiles:list'),
+    pickAvatar: (): Promise<{
+      ok: boolean;
+      canceled?: boolean;
+      error?: string;
+      dataUrl?: string;
+    }> => ipcRenderer.invoke('profiles:pick-avatar'),
+    create: (
+      input: CreateProfileRequest,
+    ): Promise<{ profile: Profile; profiles: Profile[]; activeProfileId: string }> =>
+      ipcRenderer.invoke('profiles:create', input),
+    update: (
+      id: string,
+      patch: UpdateProfileRequest,
+    ): Promise<{ profile: Profile; profiles: Profile[]; activeProfileId: string }> =>
+      ipcRenderer.invoke('profiles:update', id, patch),
+    delete: (
+      id: string,
+    ): Promise<{
+      deleted: boolean;
+      deletedWasActive: boolean;
+      activeProfileId: string;
+      profiles: Profile[];
+      preferences: DesktopPreferences;
+    }> => ipcRenderer.invoke('profiles:delete', id),
+    switch: (
+      targetId: string,
+    ): Promise<{
+      profile: Profile | null;
+      profiles: Profile[];
+      activeProfileId: string;
+      preferences: DesktopPreferences;
+    }> => ipcRenderer.invoke('profiles:switch', targetId),
+  },
   theme: {
     setNative: (theme: ThemeMode): Promise<string> => ipcRenderer.invoke('theme:set-native', theme),
   },
@@ -99,6 +154,21 @@ const reZeroApi = {
     }> => ipcRenderer.invoke('backgrounds:pick-and-import'),
     readDataUrl: (fileName: string): Promise<string | null> =>
       ipcRenderer.invoke('backgrounds:read-data-url', fileName),
+    saveBaked: (
+      baseFileName: string,
+      dataUrl: string,
+      blurPx: number,
+      dimPercent: number,
+      dark: boolean,
+    ): Promise<{ ok: boolean; fileName: string | null }> =>
+      ipcRenderer.invoke('backgrounds:save-baked', baseFileName, dataUrl, blurPx, dimPercent, dark),
+    readBakedDataUrl: (
+      baseFileName: string,
+      blurPx: number,
+      dimPercent: number,
+      dark: boolean,
+    ): Promise<string | null> =>
+      ipcRenderer.invoke('backgrounds:read-baked-data-url', baseFileName, blurPx, dimPercent, dark),
     clear: (): Promise<boolean> => ipcRenderer.invoke('backgrounds:clear'),
   },
   backend: {

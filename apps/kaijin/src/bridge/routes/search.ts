@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
 import {
   LocalFilesQuerySchema,
   SearchQuerySchema,
@@ -6,13 +7,23 @@ import {
   type LocalRescanResponse,
 } from '@kaijin-re-zero/shared';
 import type { PlayerController } from '../../audio/playerController.js';
+import type { SearchHistoryRepository } from '../../db/repositories/searchHistoryRepo.js';
 import type { LocalMusicService } from '../../services/localMusicService.js';
 import { notFound } from '../../utils/errors.js';
 import { parseOrThrow } from '../auth.js';
 
+const RecordSearchHistorySchema = z.object({
+  query: z.string().trim().min(1).max(200),
+  source: z.string().trim().max(32).optional(),
+});
+
 export function registerSearchRoutes(
   app: FastifyInstance,
-  deps: { controller: PlayerController; localMusicService: LocalMusicService },
+  deps: {
+    controller: PlayerController;
+    localMusicService: LocalMusicService;
+    searchHistoryRepo?: SearchHistoryRepository;
+  },
 ): void {
   app.get('/api/search', async (req) => {
     const query = parseOrThrow(SearchQuerySchema, req.query ?? {});
@@ -30,6 +41,25 @@ export function registerSearchRoutes(
       };
     },
   );
+
+  app.get<{ Querystring: { limit?: string } }>('/api/search/history', async (req) => {
+    const parsedLimit = req.query?.limit ? Number.parseInt(req.query.limit, 10) : 12;
+    const limit = Number.isFinite(parsedLimit) ? parsedLimit : 12;
+    return {
+      items: deps.searchHistoryRepo?.list(limit) ?? [],
+    };
+  });
+
+  app.post('/api/search/history', async (req) => {
+    const body = parseOrThrow(RecordSearchHistorySchema, req.body ?? {});
+    const item = deps.searchHistoryRepo?.record(body.query, body.source ?? 'all') ?? null;
+    return { item };
+  });
+
+  app.delete('/api/search/history', async () => {
+    const deletedCount = deps.searchHistoryRepo?.clear() ?? 0;
+    return { cleared: true, deletedCount };
+  });
 
   app.get('/api/local/files', async (req): Promise<LocalFilesResponse> => {
     const query = parseOrThrow(LocalFilesQuerySchema, req.query ?? {});

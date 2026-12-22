@@ -1,6 +1,6 @@
 {
   "name": "@kaijin-re-zero/kaijin",
-  "version": "2.0.1",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
   "description": "Spotibai Local Audio Engine — Multi-source youtubei.js/SoundCloud/Spotify resolver, SQLite persistence & local Fastify/Socket.io bridge",

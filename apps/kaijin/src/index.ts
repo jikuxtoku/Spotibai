@@ -26,6 +26,8 @@ import { EqRepository } from './db/repositories/eqRepo.js';
 import { FavoritesRepository } from './db/repositories/favoritesRepo.js';
 import { HistoryRepository } from './db/repositories/historyRepo.js';
 import { PlaylistsRepository } from './db/repositories/playlistsRepo.js';
+import { ProfileRepository } from './db/repositories/profileRepo.js';
+import { SearchHistoryRepository } from './db/repositories/searchHistoryRepo.js';
 import { SessionRepository } from './db/repositories/sessionRepo.js';
 import { SettingsRepository } from './db/repositories/settingsRepo.js';
 import { seedDatabase } from './db/seed.js';
@@ -77,6 +79,13 @@ function directoryHasAudioFiles(dir: string): boolean {
 export interface KaijinRuntime {
   config: KaijinConfig;
   dbClient: DbClient;
+  profileRepo: ProfileRepository;
+  searchHistoryRepo: SearchHistoryRepository;
+  getActiveProfileId(): string;
+  setActiveProfile(profileId: string): {
+    profile: ReturnType<ProfileRepository['getById']>;
+    activeProfileId: string;
+  };
   audioSourceService: AudioSourceService;
   controller: PlayerController;
   bridgeServer: KaijinBridgeServer;
@@ -101,17 +110,22 @@ export function createKaijinRuntime(
     );
   }
 
-  // 1. SQLite + Drizzle + Migrations (v1 + v2) + Seed
+  // 1. SQLite + Drizzle + Migrations (v1 + v2 + v3) + Seed
   const dbClient = createDbClient(config.dbPath);
   seedDatabase(dbClient, config);
 
-  const historyRepo = new HistoryRepository(dbClient);
-  const favoritesRepo = new FavoritesRepository(dbClient);
-  const playlistsRepo = new PlaylistsRepository(dbClient);
-  const eqRepo = new EqRepository(dbClient);
+  const profileRepo = new ProfileRepository(dbClient);
+  let activeProfileId = profileRepo.getActiveProfileId();
+  const getActiveProfileId = () => activeProfileId;
+
+  const historyRepo = new HistoryRepository(dbClient, getActiveProfileId);
+  const favoritesRepo = new FavoritesRepository(dbClient, getActiveProfileId);
+  const playlistsRepo = new PlaylistsRepository(dbClient, getActiveProfileId);
+  const eqRepo = new EqRepository(dbClient, getActiveProfileId);
   const settingsRepo = new SettingsRepository(dbClient);
   const cacheRepo = new CacheRepository(dbClient);
-  const sessionRepo = new SessionRepository(dbClient);
+  const sessionRepo = new SessionRepository(dbClient, getActiveProfileId);
+  const searchHistoryRepo = new SearchHistoryRepository(dbClient, getActiveProfileId);
 
   const persistedMusicDir =
     overrides.musicDir === undefined ? settingsRepo.getAppSetting('music_dir') : null;
@@ -199,17 +213,29 @@ export function createKaijinRuntime(
     historyRepo,
     favoritesRepo,
     audioSourceService,
+    getActiveProfileId,
   );
   const artistProfileService = new ArtistProfileService(
     dbClient,
     localMusicService,
     audioSourceService,
+    getActiveProfileId,
   );
   const diagnosticsService = new DiagnosticsService(controller, cacheRepo);
   const lanRemoteService = new LanRemoteService(config, controller, discoveryService);
   controller.setLanRemoteToggleHandler(async (enabled) => {
     await lanRemoteService.setEnabled(enabled);
   });
+
+  const setActiveProfile = (profileId: string) => {
+    const activated = profileRepo.setActiveProfileId(profileId);
+    activeProfileId = activated.id;
+    controller.resetForProfileSwitch();
+    return {
+      profile: activated,
+      activeProfileId,
+    };
+  };
 
   // 3. Local Authenticated Bridge (Fastify + Socket.io)
   const bridgeServer = new KaijinBridgeServer({
@@ -222,6 +248,10 @@ export function createKaijinRuntime(
     eqRepo,
     cacheRepo,
     sessionRepo,
+    profileRepo,
+    searchHistoryRepo,
+    getActiveProfileId,
+    setActiveProfile,
     localMusicService,
     lyricsService,
     mediaCacheService,
@@ -241,6 +271,10 @@ export function createKaijinRuntime(
   return {
     config,
     dbClient,
+    profileRepo,
+    searchHistoryRepo,
+    getActiveProfileId,
+    setActiveProfile,
     audioSourceService,
     controller,
     bridgeServer,
@@ -285,6 +319,10 @@ export function createKaijinRuntime(
 }
 
 function isDirectEntrypoint(): boolean {
+  // Never auto-start a duplicate bundled Kaijin runtime inside Electron main process
+  if (Boolean(process.versions?.electron) && process.env.ELECTRON_RUN_AS_NODE !== '1') {
+    return false;
+  }
   if (typeof require !== 'undefined' && typeof module !== 'undefined' && require.main === module) {
     return true;
   }

@@ -38,6 +38,7 @@ interface LibraryState {
   refreshingDailyMix: boolean;
 
   fetchAll: () => Promise<void>;
+  resetForProfile: (profileId: string) => void;
   handleLibraryUpdate: (kind: LibraryUpdateKind) => Promise<void>;
   fetchHistory: () => Promise<void>;
   fetchStats: () => Promise<void>;
@@ -69,7 +70,12 @@ interface LibraryState {
   dismissTrack: (track: Track) => Promise<boolean>;
 }
 
-const HOME_CACHE_STORAGE_KEY = 'spotibai-home-cache-v1';
+const HOME_CACHE_STORAGE_PREFIX = 'spotibai-home-cache-v2:';
+let currentCacheProfileId = 'default';
+
+function getHomeCacheStorageKey(profileId = currentCacheProfileId): string {
+  return `${HOME_CACHE_STORAGE_PREFIX}${profileId}`;
+}
 
 interface HomeLibraryCacheSnapshot {
   history: HistoryEntry[];
@@ -87,7 +93,7 @@ function toFavoriteMap(items: FavoriteEntry[]): Record<string, true> {
   return map;
 }
 
-function hydrateHomeCache(): HomeLibraryCacheSnapshot {
+function hydrateHomeCache(profileId = currentCacheProfileId): HomeLibraryCacheSnapshot {
   const empty: HomeLibraryCacheSnapshot = {
     history: [],
     favorites: [],
@@ -99,7 +105,7 @@ function hydrateHomeCache(): HomeLibraryCacheSnapshot {
     return empty;
   }
   try {
-    const raw = window.localStorage.getItem(HOME_CACHE_STORAGE_KEY);
+    const raw = window.localStorage.getItem(getHomeCacheStorageKey(profileId));
     if (!raw) return empty;
     const parsed = JSON.parse(raw) as Partial<HomeLibraryCacheSnapshot>;
     if (!parsed || typeof parsed !== 'object') return empty;
@@ -116,10 +122,9 @@ function hydrateHomeCache(): HomeLibraryCacheSnapshot {
   }
 }
 
-function persistHomeCache(state: Pick<
-  LibraryState,
-  'history' | 'favorites' | 'playlists' | 'stats' | 'discovery'
->): void {
+function persistHomeCache(
+  state: Pick<LibraryState, 'history' | 'favorites' | 'playlists' | 'stats' | 'discovery'>,
+): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
   try {
     const snapshot: HomeLibraryCacheSnapshot = {
@@ -129,7 +134,7 @@ function persistHomeCache(state: Pick<
       stats: state.stats,
       discovery: state.discovery,
     };
-    window.localStorage.setItem(HOME_CACHE_STORAGE_KEY, JSON.stringify(snapshot));
+    window.localStorage.setItem(getHomeCacheStorageKey(), JSON.stringify(snapshot));
   } catch {
     // Ignore storage quota or serialization errors
   }
@@ -168,6 +173,20 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       get().fetchLocalFiles(),
       get().fetchDiscovery(),
     ]);
+  },
+
+  resetForProfile: (profileId: string) => {
+    currentCacheProfileId = profileId || 'default';
+    const cached = hydrateHomeCache(currentCacheProfileId);
+    set({
+      history: cached.history,
+      favorites: cached.favorites,
+      favoriteIds: toFavoriteMap(cached.favorites),
+      playlists: cached.playlists,
+      selectedPlaylist: null,
+      stats: cached.stats,
+      discovery: cached.discovery,
+    });
   },
 
   handleLibraryUpdate: async (kind) => {
@@ -285,7 +304,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       set({ history: [], discovery: null });
       if (typeof window !== 'undefined' && window.localStorage) {
         try {
-          window.localStorage.removeItem(HOME_CACHE_STORAGE_KEY);
+          window.localStorage.removeItem(getHomeCacheStorageKey());
         } catch {
           // Ignore storage error
         }

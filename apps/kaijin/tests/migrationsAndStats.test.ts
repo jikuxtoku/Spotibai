@@ -202,9 +202,10 @@ describe('SQLite Migrations (v1 & v2) & Multi-Source Accurate Listening Stats', 
       assert.equal(untoggled.isFavorited, false);
       assert.equal(favRepo.count(), 0);
 
-      // 8. Test rollback v2 -> v1, verify spotify_mirror_cache dropped while v1 stays intact
+      // 8. Test rollback v3 & v2 -> v1, verify spotify_mirror_cache dropped while v1 stays intact
       const rolledV2 = rollbackMigration(client.sqlite, 1);
-      assert.deepEqual(rolledV2, [2]);
+      assert.deepEqual(rolledV2, [3, 2]);
+      assert.equal(getAppliedMigrationVersions(client.sqlite).has(3), false);
       assert.equal(getAppliedMigrationVersions(client.sqlite).has(2), false);
       assert.equal(getAppliedMigrationVersions(client.sqlite).has(1), true);
       const mirrorAfterDown = client.sqlite
@@ -214,15 +215,16 @@ describe('SQLite Migrations (v1 & v2) & Multi-Source Accurate Listening Stats', 
         .get();
       assert.equal(mirrorAfterDown, undefined);
 
-      // 9. Rollback v1 -> v0 and re-apply [1, 2] cleanly
+      // 9. Rollback v1 -> v0 and re-apply [1, 2, 3] cleanly
       const rolledV1 = rollbackMigration(client.sqlite, 0);
       assert.deepEqual(rolledV1, [1]);
       assert.equal(getAppliedMigrationVersions(client.sqlite).size, 0);
 
       const reapplied = runMigrations(client.sqlite, dbPath);
-      assert.deepEqual(reapplied.appliedVersions, [1, 2]);
+      assert.deepEqual(reapplied.appliedVersions, [1, 2, 3]);
       assert.equal(getAppliedMigrationVersions(client.sqlite).has(1), true);
       assert.equal(getAppliedMigrationVersions(client.sqlite).has(2), true);
+      assert.equal(getAppliedMigrationVersions(client.sqlite).has(3), true);
 
       client.close();
     } finally {

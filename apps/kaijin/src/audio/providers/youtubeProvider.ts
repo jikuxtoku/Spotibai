@@ -214,6 +214,8 @@ function parseMusicListItemToTrack(
     views?: string;
     thumbnails?: Array<{ url?: string; width?: number; height?: number }>;
     thumbnail?: { contents?: Array<{ url?: string; width?: number; height?: number }> };
+    flex_columns?: Array<{ title?: unknown }>;
+    fixed_columns?: Array<{ title?: unknown }>;
     overlay?: { content?: { endpoint?: { payload?: { videoId?: string } } } };
     endpoint?: { payload?: { videoId?: string } };
   };
@@ -242,10 +244,27 @@ function parseMusicListItemToTrack(
     artistList[0]?.channel_id ?? artistList[0]?.endpoint?.payload?.browseId ?? null;
 
   const durationSec = item.duration?.seconds;
-  const durationMs =
+  let durationMs =
     typeof durationSec === 'number' && Number.isFinite(durationSec) && durationSec > 0
       ? Math.round(durationSec * 1000)
       : parseDurationTextMs(item.duration?.text);
+
+  if (durationMs <= 0) {
+    const colTexts = [
+      ...(item.fixed_columns ?? []).map((c) => readTextLike(c?.title)),
+      ...(item.flex_columns ?? []).map((c) => readTextLike(c?.title)),
+    ];
+    for (const txt of colTexts) {
+      const m = /\b(?:\d{1,2}:)?\d{1,2}:\d{2}\b/.exec(txt);
+      if (m?.[0]) {
+        const parsedDur = parseDurationTextMs(m[0]);
+        if (parsedDur > 0) {
+          durationMs = parsedDur;
+          break;
+        }
+      }
+    }
+  }
 
   const thumbs = item.thumbnails ?? item.thumbnail?.contents;
   const artworkUrl = pickBestThumbnail(thumbs, videoId);
@@ -991,6 +1010,49 @@ export class YoutubeProvider {
     if (!videoId) return null;
 
     const prefer: PreferAudioFormat = opts.preferFormat === 'aac' ? 'aac' : 'opus';
+
+    // 1. Primary fast path (real runtime): direct InnerTube VISIONOS with real sw.js_data visitorData.
+    // Returns unrestricted 48 kHz Opus (itag 251) with full-file HTTP 206 Range support (~70-120ms),
+    // avoiding youtubei.js UniversalCache synthetic-visitorData LOGIN_REQUIRED -> IOS 1 MiB fallbacks.
+    let cappedFallback: ResolvedAudioStream | null = null;
+    if (!this.options.createInnertube) {
+      try {
+        const fast = await resolveYoutubeAudioStreamFast(videoId, {
+          preferFormat: prefer,
+          forceRefreshVisitorData: opts.forceRefreshVisitorData,
+          signal,
+        });
+        if (fast) {
+          const { expiresAt, upstreamExpiresAt } = computeSafeStreamExpiry(fast.url);
+          const fastStream: ResolvedAudioStream = {
+            url: fast.url,
+            userAgent: fast.userAgent,
+            contentType: fast.contentType,
+            ...(fast.contentLength !== undefined ? { contentLength: fast.contentLength } : {}),
+            ...(fast.itag !== undefined ? { itag: fast.itag } : {}),
+            ...(fast.codec !== undefined ? { codec: fast.codec } : {}),
+            ...(fast.bitrateKbps !== undefined ? { bitrateKbps: fast.bitrateKbps } : {}),
+            ...(fast.sampleRate !== undefined ? { sampleRate: fast.sampleRate } : {}),
+            loudnessDb: fast.loudnessDb ?? null,
+            ...(fast.clientName !== undefined ? { clientName: fast.clientName } : {}),
+            sourceProvider: 'innertube-fast',
+            expiresAt,
+            ...(upstreamExpiresAt !== undefined ? { upstreamExpiresAt } : {}),
+            ...(fast.cappedAt1MiB ? { cappedAt1MiB: true } : {}),
+          };
+          if (!fast.cappedAt1MiB) {
+            return fastStream;
+          }
+          cappedFallback = fastStream;
+        }
+      } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError' || signal?.aborted) {
+          throw err;
+        }
+        log.debug(`fast InnerTube primary failed for ${videoId}, falling back to youtubei.js:`, err);
+      }
+    }
+
     const yt = await this.init(3000);
 
     if (yt) {
@@ -1075,8 +1137,9 @@ export class YoutubeProvider {
               typeof loudnessRaw === 'number' && Number.isFinite(loudnessRaw) ? loudnessRaw : null;
 
             const { expiresAt, upstreamExpiresAt } = computeSafeStreamExpiry(resolvedUrl);
+            const isCappedClient = clientName === 'ANDROID_VR' || clientName === 'IOS';
 
-            return {
+            const candidateStream: ResolvedAudioStream = {
               url: resolvedUrl,
               userAgent: CLIENT_USER_AGENTS[clientName] ?? CLIENT_USER_AGENTS.WEB,
               contentType,
@@ -1090,7 +1153,16 @@ export class YoutubeProvider {
               sourceProvider: 'youtubei',
               expiresAt,
               ...(upstreamExpiresAt !== undefined ? { upstreamExpiresAt } : {}),
+              ...(isCappedClient ? { cappedAt1MiB: true } : {}),
             };
+
+            if (!isCappedClient || this.options.createInnertube) {
+              return candidateStream;
+            }
+            if (!cappedFallback) {
+              cappedFallback = candidateStream;
+            }
+            break;
           }
         } catch (err) {
           if ((err as { name?: string })?.name === 'AbortError') throw err;
@@ -1099,33 +1171,8 @@ export class YoutubeProvider {
       }
     }
 
-    // Secondary pure-Node direct InnerTube fallback (VISIONOS / ANDROID_VR)
-    try {
-      const fast = await resolveYoutubeAudioStreamFast(videoId, {
-        preferFormat: prefer,
-        forceRefreshVisitorData: opts.forceRefreshVisitorData,
-      });
-      if (fast) {
-        const { expiresAt, upstreamExpiresAt } = computeSafeStreamExpiry(fast.url);
-        return {
-          url: fast.url,
-          userAgent: fast.userAgent,
-          contentType: fast.contentType,
-          ...(fast.contentLength !== undefined ? { contentLength: fast.contentLength } : {}),
-          ...(fast.itag !== undefined ? { itag: fast.itag } : {}),
-          ...(fast.codec !== undefined ? { codec: fast.codec } : {}),
-          ...(fast.bitrateKbps !== undefined ? { bitrateKbps: fast.bitrateKbps } : {}),
-          ...(fast.sampleRate !== undefined ? { sampleRate: fast.sampleRate } : {}),
-          loudnessDb: fast.loudnessDb ?? null,
-          ...(fast.clientName !== undefined ? { clientName: fast.clientName } : {}),
-          sourceProvider: 'innertube-fast',
-          expiresAt,
-          ...(upstreamExpiresAt !== undefined ? { upstreamExpiresAt } : {}),
-          ...(fast.cappedAt1MiB ? { cappedAt1MiB: true } : {}),
-        };
-      }
-    } catch (err) {
-      log.debug(`fast InnerTube fallback failed for ${videoId}:`, err);
+    if (cappedFallback) {
+      return cappedFallback;
     }
 
     return null;

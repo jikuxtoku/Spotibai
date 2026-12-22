@@ -184,4 +184,14 @@ describe('MediaCacheService & /api/cache routes', () => {
     assert.equal(hotCache.getHotAudioBuffer(cacheKey), null);
     await app.close();
   });
+
+  it('toggles background throttling cleanly for low-impact gaming mode', () => {
+    const throttleDir = path.join(tmpDir, 'throttle-cache');
+    const throttleCache = new MediaCacheService(throttleDir);
+    assert.equal(throttleCache.isBackgroundThrottled(), false);
+    throttleCache.setBackgroundThrottle(true);
+    assert.equal(throttleCache.isBackgroundThrottled(), true);
+    throttleCache.setBackgroundThrottle(false);
+    assert.equal(throttleCache.isBackgroundThrottled(), false);
+  });
 });

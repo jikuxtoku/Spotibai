@@ -1,6 +1,10 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import defaultCoverArt from '@/assets/default-cover.png';
-import { getArtworkCandidates, isYoutubePlaceholderImage } from '@/lib/artwork';
+import {
+  getArtworkCandidates,
+  isYoutubePlaceholderImage,
+  type ArtworkSizeHint,
+} from '@/lib/artwork';
 import { useConnectionStore } from '@/store/useConnectionStore';
 
 interface ArtworkImageProps {
@@ -8,6 +12,7 @@ interface ArtworkImageProps {
   alt: string;
   className?: string;
   iconSize?: number;
+  sizeHint?: ArtworkSizeHint;
   eager?: boolean;
   fallbackVideoId?: string | null;
   fallbackSrc?: string;
@@ -17,16 +22,20 @@ export const ArtworkImage: React.FC<ArtworkImageProps> = ({
   src,
   alt,
   className = '',
+  iconSize,
+  sizeHint,
   eager = false,
   fallbackVideoId = null,
   fallbackSrc,
 }) => {
   const bridgeUrl = useConnectionStore((s) => s.preferences.bridgeUrl);
   const bridgeToken = useConnectionStore((s) => s.preferences.bridgeToken);
+  const effectiveSizeHint: ArtworkSizeHint =
+    sizeHint ?? (iconSize !== undefined && iconSize <= 22 ? 'thumb' : iconSize !== undefined && iconSize <= 32 ? 'card' : 'hero');
 
   const candidates = useMemo(
-    () => getArtworkCandidates(src, bridgeUrl, bridgeToken, fallbackVideoId),
-    [src, bridgeUrl, bridgeToken, fallbackVideoId],
+    () => getArtworkCandidates(src, bridgeUrl, bridgeToken, fallbackVideoId, effectiveSizeHint),
+    [src, bridgeUrl, bridgeToken, fallbackVideoId, effectiveSizeHint],
   );
 
   const candidateKey = candidates.map((c) => c.url).join('|');
@@ -101,7 +110,7 @@ export const ArtworkImage: React.FC<ArtworkImageProps> = ({
     <div
       className={`relative overflow-hidden bg-[#F1F1F3] dark:bg-[#232327] ${className}`}
     >
-      {!loaded && (
+      {!loaded && eager && (
         <div
           className="rz-skeleton pointer-events-none absolute inset-0"
           aria-hidden="true"

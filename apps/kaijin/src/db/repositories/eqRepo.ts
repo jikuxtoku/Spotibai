@@ -1,5 +1,6 @@
 import {
   BUILTIN_EQ_PRESET_NAMES,
+  DEFAULT_PROFILE_ID,
   EQ_BAND_COUNT,
   EQ_GAIN_MAX,
   EQ_GAIN_MIN,
@@ -10,7 +11,6 @@ import {
 } from '@kaijin-re-zero/shared';
 import { badRequest, forbidden } from '../../utils/errors.js';
 import type { DbClient } from '../client.js';
-import { eqPresets } from '../schema.js';
 
 const BUILTIN_SET = new Set<string>(BUILTIN_EQ_PRESET_NAMES);
 
@@ -42,14 +42,25 @@ function parseBandsJson(raw: string): EqualizerBand[] {
 }
 
 export class EqRepository {
-  constructor(private readonly client: DbClient) {}
+  constructor(
+    private readonly client: DbClient,
+    private readonly getActiveProfileId: () => string = () => DEFAULT_PROFILE_ID,
+  ) {}
 
   list(): EqPresetRecord[] {
-    const rows = this.client.db.select().from(eqPresets).all();
+    const pid = this.getActiveProfileId();
+    const rows = this.client.sqlite
+      .prepare<[string], { name: string; bands_json: string; is_builtin: number }>(
+        `SELECT name, bands_json, is_builtin
+         FROM eq_presets
+         WHERE is_builtin = 1 OR profile_id = ?`,
+      )
+      .all(pid);
+
     const mapped: EqPresetRecord[] = rows.map((row) => ({
       name: row.name,
-      isBuiltin: row.isBuiltin === 1,
-      bands: parseBandsJson(row.bandsJson),
+      isBuiltin: row.is_builtin === 1,
+      bands: parseBandsJson(row.bands_json),
     }));
 
     const builtinOrder = new Map<string, number>(
@@ -72,15 +83,21 @@ export class EqRepository {
   }
 
   getByName(name: string): EqPresetRecord | null {
+    const pid = this.getActiveProfileId();
     const canonical = resolveEqPresetAlias(name);
     const row = this.client.sqlite
       .prepare<
-        [string, string],
+        [string, string, string],
         { name: string; bands_json: string; is_builtin: number }
       >(
-        `SELECT name, bands_json, is_builtin FROM eq_presets WHERE name = ? COLLATE NOCASE OR name = ? COLLATE NOCASE LIMIT 1`,
+        `SELECT name, bands_json, is_builtin
+         FROM eq_presets
+         WHERE (is_builtin = 1 OR profile_id = ?)
+           AND (name = ? COLLATE NOCASE OR name = ? COLLATE NOCASE)
+         ORDER BY is_builtin DESC
+         LIMIT 1`,
       )
-      .get(name.trim(), canonical);
+      .get(pid, name.trim(), canonical);
 
     if (!row) return null;
     return {
@@ -91,6 +108,7 @@ export class EqRepository {
   }
 
   save(name: string, bands: EqualizerBand[]): EqPresetRecord {
+    const pid = this.getActiveProfileId();
     const cleanName = name.trim();
     if (!cleanName) {
       throw badRequest('Preset name cannot be empty', 'INVALID_PRESET_NAME');
@@ -102,21 +120,23 @@ export class EqRepository {
       );
     }
 
+    const id = `${pid}:${cleanName.toLowerCase()}`;
     const normalized = normalizeEqBands(bands);
     const now = new Date().toISOString();
 
     this.client.sqlite
       .prepare(
         `
-        INSERT INTO eq_presets (name, bands_json, is_builtin, updated_at)
-        VALUES (?, ?, 0, ?)
-        ON CONFLICT(name) DO UPDATE SET
+        INSERT INTO eq_presets (id, profile_id, name, bands_json, is_builtin, updated_at)
+        VALUES (?, ?, ?, ?, 0, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          name = excluded.name,
           bands_json = excluded.bands_json,
           updated_at = excluded.updated_at
         WHERE eq_presets.is_builtin = 0
       `,
       )
-      .run(cleanName, JSON.stringify(normalized), now);
+      .run(id, pid, cleanName, JSON.stringify(normalized), now);
 
     return {
       name: cleanName,
@@ -126,6 +146,7 @@ export class EqRepository {
   }
 
   delete(name: string): boolean {
+    const pid = this.getActiveProfileId();
     const existing = this.getByName(name);
     if (!existing) return false;
     if (existing.isBuiltin) {
@@ -136,8 +157,10 @@ export class EqRepository {
     }
 
     const res = this.client.sqlite
-      .prepare(`DELETE FROM eq_presets WHERE name = ? COLLATE NOCASE AND is_builtin = 0`)
-      .run(name.trim());
+      .prepare(
+        `DELETE FROM eq_presets WHERE profile_id = ? AND name = ? COLLATE NOCASE AND is_builtin = 0`,
+      )
+      .run(pid, name.trim());
     return res.changes > 0;
   }
 }

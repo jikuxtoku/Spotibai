@@ -1,5 +1,6 @@
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import {
+  DEFAULT_PROFILE_ID,
   getEquivalentTrackIds,
   parseCanonicalTrackId,
   sanitizeArtistName,
@@ -61,6 +62,7 @@ export class DiscoveryService {
     private readonly historyRepo: HistoryRepository,
     private readonly favoritesRepo: FavoritesRepository,
     private readonly audioSourceService?: AudioSourceService,
+    private readonly getActiveProfileId: () => string = () => DEFAULT_PROFILE_ID,
   ) {}
 
   async getDailyMix(forceRefresh = false): Promise<DailyMix> {
@@ -81,10 +83,13 @@ export class DiscoveryService {
   }
 
   getDismissedIdentifiers(): Set<string> {
+    const pid = this.getActiveProfileId();
     try {
       const rows = this.dbClient.sqlite
-        .prepare<[], { track_identifier: string }>('SELECT track_identifier FROM dismissed_tracks')
-        .all();
+        .prepare<[string], { track_identifier: string }>(
+          'SELECT track_identifier FROM dismissed_tracks WHERE profile_id = ?',
+        )
+        .all(pid);
       const set = new Set<string>();
       for (const r of rows) {
         for (const variant of getEquivalentTrackIds(r.track_identifier)) {
@@ -98,15 +103,16 @@ export class DiscoveryService {
   }
 
   dismissTrack(trackIdentifier: string): void {
+    const pid = this.getActiveProfileId();
     const id = trackIdentifier.trim();
     if (!id) return;
     this.dbClient.sqlite
       .prepare(
-        `INSERT INTO dismissed_tracks (track_identifier, dismissed_at)
-         VALUES (?, ?)
-         ON CONFLICT(track_identifier) DO UPDATE SET dismissed_at = excluded.dismissed_at`,
+        `INSERT INTO dismissed_tracks (profile_id, track_identifier, dismissed_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(profile_id, track_identifier) DO UPDATE SET dismissed_at = excluded.dismissed_at`,
       )
-      .run(id, new Date().toISOString());
+      .run(pid, id, new Date().toISOString());
     this.clearCache();
   }
 
@@ -137,7 +143,11 @@ export class DiscoveryService {
   }
 
   clearCache(): void {
-    this.dbClient.db.delete(dailyMixCache).run();
+    const pid = this.getActiveProfileId();
+    this.dbClient.db
+      .delete(dailyMixCache)
+      .where(eq(dailyMixCache.profileId, pid))
+      .run();
   }
 
   async getRelatedTracks(
@@ -217,23 +227,31 @@ export class DiscoveryService {
   }
 
   private loadCachedMix(dateKey: string): DailyMix | null {
+    const pid = this.getActiveProfileId();
     const row = this.dbClient.db
       .select()
       .from(dailyMixCache)
-      .where(eq(dailyMixCache.dateKey, dateKey))
+      .where(and(eq(dailyMixCache.profileId, pid), eq(dailyMixCache.dateKey, dateKey)))
       .get();
     if (!row) return null;
 
     try {
       const seedArtists = JSON.parse(row.seedArtistsJson || '[]') as string[];
-      const tracks = JSON.parse(row.tracksJson || '[]') as Track[];
+      const rawTracks = JSON.parse(row.tracksJson || '[]') as Track[];
+      const tracks = Array.isArray(rawTracks)
+        ? rawTracks.map((t) =>
+            t.isStream && (t.durationMs > 0 || t.source !== 'youtube')
+              ? { ...t, isStream: false, isSeekable: true }
+              : t,
+          )
+        : [];
       const parsedSeedArtists = Array.isArray(seedArtists) ? seedArtists : [];
       return {
         dateKey: row.dateKey,
         generatedAt: row.generatedAt,
         subtitle: sanitizeDailyMixSubtitle(row.subtitle, parsedSeedArtists),
         seedArtists: parsedSeedArtists,
-        tracks: Array.isArray(tracks) ? tracks : [],
+        tracks,
       };
     } catch {
       return null;
@@ -241,25 +259,25 @@ export class DiscoveryService {
   }
 
   private saveCachedMix(mix: DailyMix): void {
-    this.dbClient.db
-      .insert(dailyMixCache)
-      .values({
-        dateKey: mix.dateKey,
-        subtitle: mix.subtitle,
-        seedArtistsJson: JSON.stringify(mix.seedArtists),
-        tracksJson: JSON.stringify(mix.tracks),
-        generatedAt: mix.generatedAt,
-      })
-      .onConflictDoUpdate({
-        target: dailyMixCache.dateKey,
-        set: {
-          subtitle: mix.subtitle,
-          seedArtistsJson: JSON.stringify(mix.seedArtists),
-          tracksJson: JSON.stringify(mix.tracks),
-          generatedAt: mix.generatedAt,
-        },
-      })
-      .run();
+    const pid = this.getActiveProfileId();
+    this.dbClient.sqlite
+      .prepare(
+        `INSERT INTO daily_mix_cache (profile_id, date_key, subtitle, seed_artists_json, tracks_json, generated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(profile_id, date_key) DO UPDATE SET
+           subtitle = excluded.subtitle,
+           seed_artists_json = excluded.seed_artists_json,
+           tracks_json = excluded.tracks_json,
+           generated_at = excluded.generated_at`,
+      )
+      .run(
+        pid,
+        mix.dateKey,
+        mix.subtitle,
+        JSON.stringify(mix.seedArtists),
+        JSON.stringify(mix.tracks),
+        mix.generatedAt,
+      );
   }
 
   private async generateDailyMix(dateKey: string): Promise<DailyMix> {
@@ -388,16 +406,18 @@ export class DiscoveryService {
   }
 
   private buildRediscover(): Track[] {
+    const pid = this.getActiveProfileId();
     const favs = this.favoritesRepo.list();
     if (favs.length === 0) return [];
 
     const lastPlayedRows = this.dbClient.sqlite
-      .prepare<[], { track_identifier: string; last_played_at: string }>(
+      .prepare<[string], { track_identifier: string; last_played_at: string }>(
         `SELECT track_identifier, MAX(played_at) AS last_played_at
          FROM listening_history
+         WHERE profile_id = ?
          GROUP BY track_identifier`,
       )
-      .all();
+      .all(pid);
 
     const lastPlayedMap = new Map<string, number>();
     for (const row of lastPlayedRows) {

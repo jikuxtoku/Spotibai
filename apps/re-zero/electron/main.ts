@@ -5,6 +5,7 @@ import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, session,
 import type {
   AudioEngineStatus,
   DesktopPreferences,
+  EfficiencyMode,
   HotkeysConfig,
   SearchFilterSource,
   SearchResult,
@@ -26,6 +27,14 @@ import {
   type MiniPlayerStateSnapshot,
 } from './miniWindow';
 import { resolveAppPaths } from './paths';
+import { PowerController, type EfficiencyRuntimeState } from './powerController';
+import {
+  getActiveProfileBackgroundsDir,
+  getActiveProfileIdSafe,
+  getMergedActivePreferences,
+  registerProfileIpcHandlers,
+  saveSplitPreferences,
+} from './profileIpc';
 import {
   closeSplashWindowSilently,
   createSplashWindow,
@@ -50,7 +59,7 @@ if (appPaths.isPortable) {
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024; // 8 MB safety cap
 const MAX_CUSTOM_BG_BYTES = 15 * 1024 * 1024; // 15 MB upload safety cap
-const MAX_CUSTOM_BG_DIM = 2560; // Downscale larger uploads to <= 2560px
+const MAX_CUSTOM_BG_DIM = 1920; // Downscale larger uploads to <= 1920px
 const ARTWORK_CACHE_MAX_FILES = 400;
 const ARTWORK_CACHE_MAX_BYTES = 80 * 1024 * 1024; // 80 MB
 
@@ -65,7 +74,7 @@ function getArtworkCacheDir(): string {
 }
 
 function getBackgroundsDir(): string {
-  return appPaths.backgroundsDir;
+  return getActiveProfileBackgroundsDir(appPaths, engineHost?.getRuntime() ?? null);
 }
 
 function detectImageMagic(buf: Buffer): { mime: string; ext: string } | null {
@@ -176,6 +185,10 @@ let prefsStore: PreferencesStore | null = null;
 let trayController: TrayController | null = null;
 let engineHost: EngineHost | null = null;
 let hotkeyManager: HotkeyManager | null = null;
+let powerController: PowerController | null = null;
+let powerUnsub: (() => void) | null = null;
+let materialTransitionTimer: ReturnType<typeof setTimeout> | null = null;
+let lastMaterialKey = '';
 let isQuitting = false;
 let quitShutdownStarted = false;
 let quitShutdownCompleted = false;
@@ -213,13 +226,33 @@ function syncNativeTheme(theme: ThemeMode): void {
   nativeTheme.themeSource = isDark ? 'dark' : 'light';
 }
 
-function applyWindowMaterial(win: BrowserWindow, prefs: DesktopPreferences): void {
+function clearMaterialTransitionTimer(): void {
+  if (materialTransitionTimer) {
+    clearTimeout(materialTransitionTimer);
+    materialTransitionTimer = null;
+  }
+}
+
+function applyWindowMaterial(
+  win: BrowserWindow,
+  prefs: DesktopPreferences,
+  forceSuspendAcrylic?: boolean,
+): void {
+  clearMaterialTransitionTimer();
   if (win.isDestroyed()) return;
   const isDark = prefs.theme === 'dark' || prefs.theme === 'glass-dark';
+  const suspendAcrylic =
+    forceSuspendAcrylic ?? (powerController?.shouldSuspendWindowEffects() ?? false);
   const useGlass =
-    (prefs.theme === 'glass-light' || prefs.theme === 'glass-dark') && !prefs.performanceMode;
+    (prefs.theme === 'glass-light' || prefs.theme === 'glass-dark') &&
+    !prefs.performanceMode &&
+    !suspendAcrylic;
 
   syncNativeTheme(prefs.theme);
+
+  const key = `${win.id}|${prefs.theme}|${useGlass ? 'glass' : 'solid'}`;
+  if (key === lastMaterialKey) return;
+  lastMaterialKey = key;
 
   if (process.platform === 'win32') {
     try {
@@ -235,6 +268,64 @@ function applyWindowMaterial(win: BrowserWindow, prefs: DesktopPreferences): voi
       // Ignore unsupported vibrancy
     }
   }
+}
+
+function scheduleWindowMaterial(
+  win: BrowserWindow,
+  prefs: DesktopPreferences,
+  suspendAcrylic: boolean,
+  delayMs: number,
+): void {
+  clearMaterialTransitionTimer();
+  if (delayMs <= 0) {
+    applyWindowMaterial(win, prefs, suspendAcrylic);
+    return;
+  }
+  materialTransitionTimer = setTimeout(() => {
+    materialTransitionTimer = null;
+    if (!win.isDestroyed() && prefsStore) {
+      applyWindowMaterial(
+        win,
+        getMergedActivePreferences(appPaths, prefsStore, engineHost),
+        suspendAcrylic,
+      );
+    }
+  }, delayMs);
+}
+
+function broadcastEfficiencyState(state: EfficiencyRuntimeState): void {
+  // Hard compositor freeze applies when hidden, unfocused, or behind a fullscreen game;
+  // manual Efficiency Mode: On while focused keeps fast fades via `.rz-efficiency-mode`.
+  const hardFreeze = !state.windowVisible || !state.windowFocused || state.fullscreenGame;
+  const suspendAcrylic = state.active || hardFreeze;
+  engineHost?.setBackgroundThrottle(suspendAcrylic);
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('efficiency:state-changed', state);
+    mainWindow.webContents.send('window:power-state-changed', hardFreeze);
+    if (prefsStore) {
+      // Defer Win32 DWM Acrylic tear-down / rebuild across Alt-Tab transitions so DX11
+      // fullscreen flips never stall while still releasing Acrylic 2.5s into gameplay.
+      const materialDelayMs =
+        !state.windowVisible || state.mode === 'on' || state.mode === 'off'
+          ? 0
+          : suspendAcrylic
+            ? 2500
+            : 450;
+      scheduleWindowMaterial(
+        mainWindow,
+        getMergedActivePreferences(appPaths, prefsStore, engineHost),
+        suspendAcrylic,
+        materialDelayMs,
+      );
+    }
+  }
+  if (miniWindow && !miniWindow.isDestroyed()) {
+    miniWindow.webContents.send('efficiency:state-changed', state);
+  }
+}
+
+function normalizeEfficiencyModeIpc(raw: unknown): EfficiencyMode {
+  return raw === 'off' || raw === 'on' || raw === 'auto' ? raw : 'auto';
 }
 
 function clearRevealFadeTimer(): void {
@@ -432,13 +523,14 @@ function toggleMainWindow(): void {
     return;
   }
 
-  if (isMiniMode && miniWindow && !miniWindow.isDestroyed()) {
-    if (miniWindow.isVisible()) {
-      miniWindow.hide();
+  if (isMiniMode) {
+    if (miniWindow && !miniWindow.isDestroyed() && miniWindow.isVisible()) {
+      // Destroy transparent mini window to release its DWM/GPU compositor surface while hidden
+      closeMiniWindowSilently(miniWindow);
+      miniWindow = null;
     } else {
-      miniWindow.setAlwaysOnTop(true, 'floating');
-      miniWindow.show();
-      miniWindow.focus();
+      isMiniMode = false;
+      setMiniMode(true);
     }
     return;
   }
@@ -547,8 +639,11 @@ function createMainWindow(forceShow = false): BrowserWindow {
   syncNativeTheme(prefs.theme);
 
   const isDark = prefs.theme === 'dark' || prefs.theme === 'glass-dark';
+  const suspendAcrylic = powerController?.shouldSuspendWindowEffects() ?? false;
   const useGlass =
-    (prefs.theme === 'glass-light' || prefs.theme === 'glass-dark') && !prefs.performanceMode;
+    (prefs.theme === 'glass-light' || prefs.theme === 'glass-dark') &&
+    !prefs.performanceMode &&
+    !suspendAcrylic;
 
   const win = new BrowserWindow({
     width: 1280,
@@ -585,8 +680,9 @@ function createMainWindow(forceShow = false): BrowserWindow {
   mainWindow = win;
   mainWindowReadyToShow = false;
   isMiniMode = false;
+  lastMaterialKey = '';
 
-  applyWindowMaterial(win, prefs);
+  applyWindowMaterial(win, prefs, suspendAcrylic);
 
   win.once('ready-to-show', () => {
     mainWindowReadyToShow = true;
@@ -613,51 +709,27 @@ function createMainWindow(forceShow = false): BrowserWindow {
     }
   };
 
-  let blurPowerTimer: ReturnType<typeof setTimeout> | null = null;
-  let lastLowPower = false;
-  const emitPowerState = (lowPower: boolean): void => {
-    if (blurPowerTimer) {
-      clearTimeout(blurPowerTimer);
-      blurPowerTimer = null;
-    }
-    if (lowPower === lastLowPower) return;
-    lastLowPower = lowPower;
-    if (!win.isDestroyed()) {
-      win.webContents.send('window:power-state-changed', lowPower);
-    }
-  };
-
-  const scheduleBlurLowPower = (): void => {
-    if (blurPowerTimer) clearTimeout(blurPowerTimer);
-    blurPowerTimer = setTimeout(() => {
-      blurPowerTimer = null;
-      if (!win.isDestroyed() && (!win.isFocused() || !win.isVisible() || win.isMinimized())) {
-        emitPowerState(true);
-      }
-    }, 150);
-  };
-
   win.on('hide', () => {
     emitVisibility(false);
-    emitPowerState(true);
+    powerController?.setWindowVisibility(false);
   });
   win.on('minimize', () => {
     emitVisibility(false);
-    emitPowerState(true);
+    powerController?.setWindowVisibility(false);
   });
   win.on('blur', () => {
-    scheduleBlurLowPower();
+    powerController?.setWindowFocus(false);
   });
   win.on('show', () => {
     emitVisibility(true);
-    emitPowerState(false);
+    powerController?.setWindowVisibility(true);
   });
   win.on('restore', () => {
     emitVisibility(true);
-    emitPowerState(false);
+    powerController?.setWindowVisibility(true);
   });
   win.on('focus', () => {
-    emitPowerState(false);
+    powerController?.setWindowFocus(true);
   });
 
   win.on('close', (event) => {
@@ -672,6 +744,7 @@ function createMainWindow(forceShow = false): BrowserWindow {
   win.on('closed', () => {
     clearRevealFadeTimer();
     clearSplashFloorTimer();
+    clearMaterialTransitionTimer();
     closeMiniWindowSilently(miniWindow);
     miniWindow = null;
     closeSplashWindowSilently(splashWindow);
@@ -680,6 +753,7 @@ function createMainWindow(forceShow = false): BrowserWindow {
       mainWindow = null;
       mainWindowReadyToShow = false;
       isMiniMode = false;
+      lastMaterialKey = '';
       trayController?.setMiniMode(false);
     }
   });
@@ -753,20 +827,15 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('preferences:get', () => {
-    const prefs = prefsStore!.get();
-    const runtime = engineHost?.getRuntimeUrl();
-    if (runtime?.port && runtime.bridgeUrl && runtime.bridgeUrl !== prefs.bridgeUrl) {
-      return {
-        ...prefs,
-        bridgeUrl: runtime.bridgeUrl,
-        bridgeToken: runtime.bridgeToken || prefs.bridgeToken,
-      };
-    }
-    return prefs;
+    return getMergedActivePreferences(appPaths, prefsStore!, engineHost);
   });
 
   ipcMain.handle('preferences:set', (_event, patch: Partial<DesktopPreferences>) => {
-    const next = prefsStore!.set(patch ?? {});
+    const next = saveSplitPreferences(patch ?? {}, appPaths, prefsStore!, engineHost);
+    if (patch?.efficiencyMode !== undefined || patch?.performanceMode !== undefined) {
+      powerController?.setMode(next.efficiencyMode);
+      trayController?.setEfficiencyMode(next.efficiencyMode);
+    }
     if (mainWindow && !mainWindow.isDestroyed()) {
       applyWindowMaterial(mainWindow, next);
     }
@@ -774,6 +843,47 @@ function registerIpcHandlers(): void {
       hotkeyManager?.register(next.hotkeys, next.globalMediaKeysEnabled);
     }
     return next;
+  });
+
+  ipcMain.handle('efficiency:get-state', (): EfficiencyRuntimeState => {
+    if (powerController) return powerController.getState();
+    const mode = prefsStore?.get().efficiencyMode ?? 'auto';
+    return {
+      mode,
+      active: mode === 'on',
+      reason: mode === 'on' ? 'manual' : 'inactive',
+      onBattery: false,
+      powerSaver: false,
+      fullscreenGame: false,
+      windowFocused: true,
+      windowVisible: true,
+    };
+  });
+
+  ipcMain.handle('efficiency:set-mode', (_event, rawMode: EfficiencyMode): EfficiencyRuntimeState => {
+    const mode = normalizeEfficiencyModeIpc(rawMode);
+    prefsStore?.set({ efficiencyMode: mode, performanceMode: mode === 'on' });
+    trayController?.setEfficiencyMode(mode);
+    const nextState = powerController ? powerController.setMode(mode) : {
+      mode,
+      active: mode === 'on',
+      reason: mode === 'on' ? ('manual' as const) : ('inactive' as const),
+      onBattery: false,
+      powerSaver: false,
+      fullscreenGame: false,
+      windowFocused: true,
+      windowVisible: true,
+    };
+    broadcastEfficiencyState(nextState);
+    return nextState;
+  });
+
+  registerProfileIpcHandlers({
+    appPaths,
+    prefsStore: prefsStore!,
+    getEngineHost: () => engineHost,
+    getMainWindow: () => mainWindow,
+    applyWindowMaterial,
   });
 
   ipcMain.handle('backend:get-status', (): EngineStartupStatus => {
@@ -1109,7 +1219,16 @@ function registerIpcHandlers(): void {
       return null;
     }
     try {
-      const fullPath = path.join(getBackgroundsDir(), safeName);
+      let fullPath = path.join(getBackgroundsDir(), safeName);
+      if (
+        !fs.existsSync(fullPath) &&
+        getActiveProfileIdSafe(engineHost?.getRuntime() ?? null) === 'default'
+      ) {
+        const legacyPath = path.join(appPaths.backgroundsDir, safeName);
+        if (fs.existsSync(legacyPath)) {
+          fullPath = legacyPath;
+        }
+      }
       const stat = await fs.promises.stat(fullPath);
       if (!stat.isFile() || stat.size === 0 || stat.size > MAX_CUSTOM_BG_BYTES) {
         return null;
@@ -1137,6 +1256,95 @@ function registerIpcHandlers(): void {
       return false;
     }
   });
+
+  const buildBakedBgHash = (
+    baseFileName: string,
+    blurPx: number,
+    dimPercent: number,
+    dark: boolean,
+  ): string => {
+    const safe = path.basename(baseFileName.trim());
+    const key = `${safe}|${Math.max(0, Math.min(32, Math.round(blurPx)))}|${Math.max(0, Math.min(85, Math.round(dimPercent)))}|${dark ? 'd' : 'l'}`;
+    return crypto.createHash('sha1').update(key).digest('hex').slice(0, 12);
+  };
+
+  ipcMain.handle(
+    'backgrounds:save-baked',
+    async (
+      _event,
+      baseFileName: string,
+      dataUrl: string,
+      blurPx: number,
+      dimPercent: number,
+      dark: boolean,
+    ) => {
+      if (typeof baseFileName !== 'string' || typeof dataUrl !== 'string') {
+        return { ok: false, fileName: null };
+      }
+      const safeBase = path.basename(baseFileName.trim());
+      if (!/^bg-[a-f0-9]{8,40}\.(png|jpg|webp|gif)$/i.test(safeBase)) {
+        return { ok: false, fileName: null };
+      }
+      const match = /^data:image\/(webp|jpeg|jpg|png);base64,([A-Za-z0-9+/=]+)$/i.exec(
+        dataUrl.trim(),
+      );
+      if (!match?.[2]) return { ok: false, fileName: null };
+
+      try {
+        const buf = Buffer.from(match[2], 'base64');
+        if (buf.length === 0 || buf.length > MAX_CUSTOM_BG_BYTES) {
+          return { ok: false, fileName: null };
+        }
+        const magic = detectImageMagic(buf);
+        if (!magic || magic.ext === 'gif') {
+          return { ok: false, fileName: null };
+        }
+        const hash = buildBakedBgHash(safeBase, blurPx, dimPercent, Boolean(dark));
+        const fileName = `bg-baked-${hash}.${magic.ext}`;
+        const bgDir = getBackgroundsDir();
+        await fs.promises.mkdir(bgDir, { recursive: true });
+        await fs.promises.writeFile(path.join(bgDir, fileName), buf);
+
+        // Remove stale baked variants while keeping the raw original `bg-<hash>.*`
+        const existing = await fs.promises.readdir(bgDir).catch(() => [] as string[]);
+        for (const name of existing) {
+          if (name !== fileName && name.startsWith('bg-baked-')) {
+            await fs.promises.unlink(path.join(bgDir, name)).catch(() => {});
+          }
+        }
+        return { ok: true, fileName };
+      } catch {
+        return { ok: false, fileName: null };
+      }
+    },
+  );
+
+  ipcMain.handle(
+    'backgrounds:read-baked-data-url',
+    async (_event, baseFileName: string, blurPx: number, dimPercent: number, dark: boolean) => {
+      if (typeof baseFileName !== 'string' || !baseFileName.trim()) return null;
+      const safeBase = path.basename(baseFileName.trim());
+      if (!/^bg-[a-f0-9]{8,40}\.(png|jpg|webp|gif)$/i.test(safeBase)) return null;
+
+      const hash = buildBakedBgHash(safeBase, blurPx, dimPercent, Boolean(dark));
+      const bgDir = getBackgroundsDir();
+      for (const ext of ['webp', 'jpg', 'png']) {
+        const fileName = `bg-baked-${hash}.${ext}`;
+        const fullPath = path.join(bgDir, fileName);
+        try {
+          const stat = await fs.promises.stat(fullPath);
+          if (!stat.isFile() || stat.size === 0 || stat.size > MAX_CUSTOM_BG_BYTES) continue;
+          const buf = await fs.promises.readFile(fullPath);
+          const magic = detectImageMagic(buf);
+          if (!magic) continue;
+          return `data:${magic.mime};base64,${buf.toString('base64')}`;
+        } catch {
+          // Try next extension
+        }
+      }
+      return null;
+    },
+  );
 
   ipcMain.handle('image:fetch-data-url', async (_event, rawUrl: string) => {
     if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null;
@@ -1241,6 +1449,11 @@ if (!gotSingleInstanceLock) {
     isQuitting = true;
     clearRevealFadeTimer();
     clearSplashFloorTimer();
+    clearMaterialTransitionTimer();
+    powerUnsub?.();
+    powerUnsub = null;
+    powerController?.dispose();
+    powerController = null;
     closeMiniWindowSilently(miniWindow);
     miniWindow = null;
     closeSplashWindowSilently(splashWindow);
@@ -1314,6 +1527,10 @@ if (!gotSingleInstanceLock) {
 
     prefsStore = new PreferencesStore(appPaths.prefsPath);
     const initialPrefs = prefsStore.get();
+    powerController = new PowerController(
+      initialPrefs.efficiencyMode ?? (initialPrefs.performanceMode ? 'on' : 'auto'),
+    );
+    powerUnsub = powerController.onChange(broadcastEfficiencyState);
     syncNativeTheme(initialPrefs.theme);
     suppressAutoReveal = Boolean(initialPrefs.startMinimized) && !isStressMode;
 
@@ -1356,6 +1573,15 @@ if (!gotSingleInstanceLock) {
           mainWindow.webContents.send('tray:action', action);
         }
       },
+      onSetEfficiencyMode: (mode: EfficiencyMode) => {
+        const safe = normalizeEfficiencyModeIpc(mode);
+        prefsStore?.set({ efficiencyMode: safe, performanceMode: safe === 'on' });
+        trayController?.setEfficiencyMode(safe);
+        if (powerController) {
+          const nextState = powerController.setMode(safe);
+          broadcastEfficiencyState(nextState);
+        }
+      },
       onQuit: () => {
         isQuitting = true;
         clearRevealFadeTimer();
@@ -1368,6 +1594,7 @@ if (!gotSingleInstanceLock) {
       },
     });
     trayController.init();
+    trayController.setEfficiencyMode(initialPrefs.efficiencyMode ?? 'auto');
 
     // Cold launch: open compact 300x350 frameless splash window first (unless startMinimized or stress mode)
     if (!suppressAutoReveal && !isStressMode) {

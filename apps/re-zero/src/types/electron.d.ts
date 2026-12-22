@@ -1,12 +1,16 @@
 import type {
   AudioEngineStatus,
+  CreateProfileRequest,
   DesktopPreferences,
+  EfficiencyMode,
   HotkeysConfig,
+  Profile,
   SearchFilterSource,
   SearchResult,
   SearchSource,
   ThemeMode,
   Track,
+  UpdateProfileRequest,
   YtDlpCheckUpdateResponse,
   YtDlpUpdateResponse,
 } from '@kaijin-re-zero/shared';
@@ -117,6 +121,25 @@ export interface HotkeyRegisterResult {
   failed: string[];
 }
 
+export type EfficiencyReason =
+  | 'manual'
+  | 'battery'
+  | 'power-saver'
+  | 'fullscreen-game'
+  | 'unfocused'
+  | 'inactive';
+
+export interface EfficiencyRuntimeState {
+  mode: EfficiencyMode;
+  active: boolean;
+  reason: EfficiencyReason;
+  onBattery: boolean;
+  powerSaver: boolean;
+  fullscreenGame: boolean;
+  windowFocused: boolean;
+  windowVisible: boolean;
+}
+
 export interface ReZeroElectronApi {
   windowControls: {
     minimize: () => Promise<void>;
@@ -135,6 +158,44 @@ export interface ReZeroElectronApi {
     get: () => Promise<DesktopPreferences>;
     set: (patch: Partial<DesktopPreferences>) => Promise<DesktopPreferences>;
   };
+  efficiency?: {
+    getState: () => Promise<EfficiencyRuntimeState>;
+    setMode: (mode: EfficiencyMode) => Promise<EfficiencyRuntimeState>;
+    onStateChange: (cb: (state: EfficiencyRuntimeState) => void) => () => void;
+  };
+  profiles?: {
+    list: () => Promise<{ profiles: Profile[]; activeProfileId: string }>;
+    pickAvatar: () => Promise<{
+      ok: boolean;
+      canceled?: boolean;
+      error?: string;
+      dataUrl?: string;
+    }>;
+    create: (
+      input: CreateProfileRequest,
+    ) => Promise<{ profile: Profile; profiles: Profile[]; activeProfileId: string }>;
+    update: (
+      id: string,
+      patch: UpdateProfileRequest,
+    ) => Promise<{ profile: Profile; profiles: Profile[]; activeProfileId: string }>;
+    delete: (
+      id: string,
+    ) => Promise<{
+      deleted: boolean;
+      deletedWasActive: boolean;
+      activeProfileId: string;
+      profiles: Profile[];
+      preferences: DesktopPreferences;
+    }>;
+    switch: (
+      targetId: string,
+    ) => Promise<{
+      profile: Profile | null;
+      profiles: Profile[];
+      activeProfileId: string;
+      preferences: DesktopPreferences;
+    }>;
+  };
   theme?: {
     setNative: (theme: ThemeMode) => Promise<string>;
   };
@@ -149,6 +210,19 @@ export interface ReZeroElectronApi {
       height?: number;
     }>;
     readDataUrl: (fileName: string) => Promise<string | null>;
+    saveBaked?: (
+      baseFileName: string,
+      dataUrl: string,
+      blurPx: number,
+      dimPercent: number,
+      dark: boolean,
+    ) => Promise<{ ok: boolean; fileName: string | null }>;
+    readBakedDataUrl?: (
+      baseFileName: string,
+      blurPx: number,
+      dimPercent: number,
+      dark: boolean,
+    ) => Promise<string | null>;
     clear: () => Promise<boolean>;
   };
   backend: {

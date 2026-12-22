@@ -8,7 +8,7 @@ import type {
 } from '@kaijin-re-zero/shared';
 import { apiClient } from '../lib/apiClient';
 import type { SettingsSectionId } from '../lib/settingsSearch';
-import type { EngineStartupStatus } from '../types/electron';
+import type { EfficiencyRuntimeState, EngineStartupStatus } from '../types/electron';
 
 export type NavRoute =
   | { view: 'home' }
@@ -105,7 +105,7 @@ export function applyAppearanceToDom(config: Partial<VisualAppearanceConfig>): v
     root.style.setProperty('--rz-glass-alpha', alpha.toFixed(2));
   }
   if (config.blurIntensity !== undefined) {
-    const px = Math.max(8, Math.min(32, Math.round(config.blurIntensity)));
+    const px = Math.max(8, Math.min(16, Math.round(config.blurIntensity)));
     root.style.setProperty('--rz-blur-px', `${px}px`);
   }
   if (config.dynamicTintIntensity !== undefined) {
@@ -166,6 +166,8 @@ interface UiState {
   textureIntensity: number;
   customBackground: CustomBackgroundConfig;
   customBackgroundDataUrl: string | null;
+  customBackgroundBakedUrl: string | null;
+  customBackgroundPreviewing: boolean;
   performanceMode: boolean;
 
   queueDrawerOpen: boolean;
@@ -173,6 +175,7 @@ interface UiState {
   commandPaletteOpen: boolean;
   isMiniMode: boolean;
   isLowPowerMode: boolean;
+  efficiencyState: EfficiencyRuntimeState | null;
   backendStatus: BackendBootStatus | null;
   activePopover: ActivePopover;
   contextMenu: TrackContextMenuState | null;
@@ -189,6 +192,8 @@ interface UiState {
   toggleTheme: () => void;
   applyVisualPrefs: (patch: Partial<VisualAppearanceConfig>) => void;
   setCustomBackgroundDataUrl: (dataUrl: string | null) => void;
+  setCustomBackgroundBakedUrl: (dataUrl: string | null) => void;
+  setCustomBackgroundPreviewing: (previewing: boolean) => void;
 
   setQueueDrawerOpen: (open: boolean) => void;
   toggleQueueDrawer: () => void;
@@ -201,6 +206,7 @@ interface UiState {
 
   setIsMiniMode: (mini: boolean) => void;
   setIsLowPowerMode: (lowPower: boolean) => void;
+  setEfficiencyState: (state: EfficiencyRuntimeState | null) => void;
   setBackendStatus: (status: BackendBootStatus | null) => void;
 
   setActivePopover: (popover: ActivePopover) => void;
@@ -226,13 +232,15 @@ export const useUiStore = create<UiState>((set, get) => ({
 
   theme: 'light',
   windowOpacity: 88,
-  blurIntensity: 20,
+  blurIntensity: 12,
   dynamicTintEnabled: true,
   dynamicTintIntensity: 65,
   texturePreset: 'none',
   textureIntensity: 35,
   customBackground: DEFAULT_CUSTOM_BG_STATE,
   customBackgroundDataUrl: null,
+  customBackgroundBakedUrl: null,
+  customBackgroundPreviewing: false,
   performanceMode: false,
 
   queueDrawerOpen: false,
@@ -240,6 +248,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   commandPaletteOpen: false,
   isMiniMode: false,
   isLowPowerMode: false,
+  efficiencyState: null,
   backendStatus: null,
   activePopover: null,
   contextMenu: null,
@@ -333,7 +342,15 @@ export const useUiStore = create<UiState>((set, get) => ({
     }));
   },
 
-  setCustomBackgroundDataUrl: (dataUrl) => set({ customBackgroundDataUrl: dataUrl }),
+  setCustomBackgroundDataUrl: (dataUrl) =>
+    set((state) => ({
+      customBackgroundDataUrl: dataUrl,
+      customBackgroundBakedUrl: dataUrl === null ? null : state.customBackgroundBakedUrl,
+    })),
+
+  setCustomBackgroundBakedUrl: (dataUrl) => set({ customBackgroundBakedUrl: dataUrl }),
+
+  setCustomBackgroundPreviewing: (previewing) => set({ customBackgroundPreviewing: previewing }),
 
   setQueueDrawerOpen: (open) => set({ queueDrawerOpen: open, activePopover: null }),
 
@@ -356,6 +373,7 @@ export const useUiStore = create<UiState>((set, get) => ({
 
   setIsMiniMode: (mini) => set({ isMiniMode: mini, activePopover: null }),
   setIsLowPowerMode: (lowPower) => set({ isLowPowerMode: lowPower }),
+  setEfficiencyState: (efficiencyState) => set({ efficiencyState }),
 
   setBackendStatus: (status) => set({ backendStatus: status }),
 

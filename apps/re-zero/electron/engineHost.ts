@@ -186,6 +186,7 @@ export class EngineHost {
   private runGeneration = 0;
   private startPromise: Promise<EngineStartupStatus> | null = null;
   private stopped = false;
+  private backgroundThrottled = false;
 
   private runtimeHost = '127.0.0.1';
   private runtimePort: number | null = null;
@@ -212,6 +213,10 @@ export class EngineHost {
     this.musicDir = options.musicDir;
     this.onStatusChange = options.onStatusChange;
     this.onRuntimeUrlChanged = options.onRuntimeUrlChanged;
+  }
+
+  getRuntime(): KaijinRuntime | null {
+    return this.runtime;
   }
 
   getStatus(): EngineStartupStatus {
@@ -456,6 +461,7 @@ export class EngineHost {
     }
 
     this.runtime = runtime;
+    this.runtime.mediaCacheService.setBackgroundThrottle(this.backgroundThrottled);
     this.runtimeToken = runtime.config.bridgeToken;
     this.registerSensitiveToken(this.runtimeToken);
 
@@ -801,6 +807,11 @@ export class EngineHost {
       };
     }
     return runtime.audioSourceService.updateYtDlp();
+  }
+
+  setBackgroundThrottle(throttled: boolean): void {
+    this.backgroundThrottled = Boolean(throttled);
+    this.runtime?.mediaCacheService.setBackgroundThrottle(this.backgroundThrottled);
   }
 
   private async waitForRuntime(): Promise<KaijinRuntime | null> {

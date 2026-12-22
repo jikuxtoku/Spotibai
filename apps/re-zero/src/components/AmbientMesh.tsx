@@ -14,11 +14,18 @@ export const AmbientMesh: React.FC = () => {
   const dynamicTintIntensity = useUiStore((s) => s.dynamicTintIntensity);
   const performanceMode = useUiStore((s) => s.performanceMode);
   const isLowPowerMode = useUiStore((s) => s.isLowPowerMode);
+  const efficiencyActive = useUiStore((s) => Boolean(s.efficiencyState?.active));
 
   const pastelTheme = usePlayerStore((s) => s.pastelTheme);
   const artworkKey = usePlayerStore((s) => s.pastelArtworkKey) ?? '__default__';
 
-  if (performanceMode || isLowPowerMode || !dynamicTintEnabled || dynamicTintIntensity <= 0) {
+  if (
+    performanceMode ||
+    isLowPowerMode ||
+    efficiencyActive ||
+    !dynamicTintEnabled ||
+    dynamicTintIntensity <= 0
+  ) {
     return null;
   }
 
@@ -42,27 +49,27 @@ export const AmbientMesh: React.FC = () => {
           transition={{ duration: 1.1, ease: 'easeInOut' }}
           className="absolute inset-0"
         >
-          {/* Primary Orb — Top Left */}
+          {/* Primary Orb — Top Left (static at rest to eliminate 180Hz style recalcs during playback) */}
           <div
-            className="rz-orb-1 absolute -left-[12%] -top-[16%] h-[62%] w-[56%] rounded-full blur-[88px]"
+            className="absolute -left-[12%] -top-[16%] h-[68%] w-[62%] rounded-full"
             style={{
-              background: `radial-gradient(circle at 45% 45%, ${orb1} 0%, transparent 72%)`,
+              background: `radial-gradient(circle at 45% 45%, ${orb1} 0%, color-mix(in srgb, ${orb1} 52%, transparent) 38%, transparent 74%)`,
             }}
           />
 
           {/* Secondary Orb — Top Right / Mid */}
           <div
-            className="rz-orb-2 absolute -right-[10%] top-[12%] h-[58%] w-[52%] rounded-full blur-[96px]"
+            className="absolute -right-[10%] top-[10%] h-[64%] w-[58%] rounded-full"
             style={{
-              background: `radial-gradient(circle at 50% 50%, ${orb2} 0%, transparent 72%)`,
+              background: `radial-gradient(circle at 50% 50%, ${orb2} 0%, color-mix(in srgb, ${orb2} 52%, transparent) 38%, transparent 74%)`,
             }}
           />
 
           {/* Tertiary Orb — Bottom Center */}
           <div
-            className="rz-orb-3 absolute -bottom-[18%] left-[22%] h-[56%] w-[58%] rounded-full blur-[92px]"
+            className="absolute -bottom-[18%] left-[18%] h-[62%] w-[64%] rounded-full"
             style={{
-              background: `radial-gradient(circle at 50% 50%, ${orb3} 0%, transparent 72%)`,
+              background: `radial-gradient(circle at 50% 50%, ${orb3} 0%, color-mix(in srgb, ${orb3} 52%, transparent) 38%, transparent 74%)`,
             }}
           />
         </motion.div>

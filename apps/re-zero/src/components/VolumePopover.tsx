@@ -242,8 +242,8 @@ export const VolumePopover: React.FC = () => {
           <div ref={trackRef} className="relative flex h-4 w-full items-center">
             <div className="pointer-events-none absolute inset-x-0 h-1.5 overflow-hidden rounded-full bg-black/[0.11] transition-colors duration-150 group-hover/popslider:bg-black/[0.16] dark:bg-white/[0.15] dark:group-hover/popslider:bg-white/[0.22]">
               <div
-                className={`h-full w-full origin-left rounded-full will-change-transform motion-reduce:transition-none ${
-                  isDragging ? 'transition-none' : 'transition-transform duration-75 ease-out'
+                className={`h-full w-full origin-left rounded-full motion-reduce:transition-none ${
+                  isDragging ? 'will-change-transform transition-none' : 'transition-transform duration-75 ease-out'
                 } ${
                   isBoosted
                     ? 'bg-amber-500'
@@ -269,8 +269,8 @@ export const VolumePopover: React.FC = () => {
             {/* Tactile GPU-composited thumb */}
             <div
               aria-hidden="true"
-              className={`pointer-events-none absolute inset-0 flex items-center will-change-transform motion-reduce:transition-none ${
-                isDragging ? 'transition-none' : 'transition-transform duration-75 ease-out'
+              className={`pointer-events-none absolute inset-0 flex items-center motion-reduce:transition-none ${
+                isDragging ? 'will-change-transform transition-none' : 'transition-transform duration-75 ease-out'
               }`}
               style={{ transform: `translate3d(${ratio * 100}%, 0, 0)` }}
             >

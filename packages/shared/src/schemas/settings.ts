@@ -33,6 +33,9 @@ export type AudioEngineStatus = z.infer<typeof AudioEngineStatusSchema>;
 export const ThemeModeSchema = z.enum(['light', 'dark', 'glass-light', 'glass-dark']);
 export type ThemeMode = z.infer<typeof ThemeModeSchema>;
 
+export const EfficiencyModeSchema = z.enum(['off', 'on', 'auto']);
+export type EfficiencyMode = z.infer<typeof EfficiencyModeSchema>;
+
 export const TexturePresetSchema = z.enum([
   'none',
   'film-grain',
@@ -125,7 +128,7 @@ export const DesktopPreferencesSchema = z.object({
   bridgeToken: z.string(),
   theme: ThemeModeSchema,
   windowOpacity: z.number().int().min(55).max(100).default(88),
-  blurIntensity: z.number().int().min(8).max(32).default(20),
+  blurIntensity: z.number().int().min(8).max(32).default(12),
   dynamicTintEnabled: z.boolean().default(true),
   dynamicTintIntensity: z.number().int().min(0).max(100).default(65),
   texturePreset: TexturePresetSchema.default('none'),
@@ -145,9 +148,11 @@ export const DesktopPreferencesSchema = z.object({
     extractedPalette: null,
   }),
   performanceMode: z.boolean().default(false),
+  efficiencyMode: EfficiencyModeSchema.default('auto'),
   minimizeToTray: z.boolean().default(false),
   startMinimized: z.boolean().default(false),
   keepBackendRunning: z.boolean().default(false),
+  alwaysShowProfilePicker: z.boolean().default(false),
   crossfadeEnabled: z.boolean().default(false),
   crossfadeDurationSec: z.number().int().min(0).max(12).default(4),
   audioOutputDeviceId: z.string().default('default'),

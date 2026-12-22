@@ -349,8 +349,54 @@ export function buildThemeFromImagePalette(
 }
 
 /**
- * Browser helper: downscales a data URL onto a 64×64 canvas and runs k-means palette sync.
+ * Browser helper: downscales a data URL onto a 64×64 canvas and runs k-means palette sync
+ * in a dedicated Web Worker (with synchronous fallback when `Worker` is unavailable).
  */
+let paletteWorkerSeq = 0;
+let sharedPaletteWorker: Worker | null = null;
+
+function runPaletteInWorker(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+): Promise<RawExtractedPalette> | null {
+  if (typeof Worker === 'undefined') return null;
+  try {
+    if (!sharedPaletteWorker) {
+      sharedPaletteWorker = new Worker(new URL('./paletteWorker.ts', import.meta.url), {
+        type: 'module',
+      });
+    }
+    const worker = sharedPaletteWorker;
+    const id = ++paletteWorkerSeq;
+    const copy = new Uint8ClampedArray(rgba);
+    return new Promise<RawExtractedPalette>((resolve, reject) => {
+      const onMessage = (
+        ev: MessageEvent<{ id: number; ok: boolean; result?: RawExtractedPalette; error?: string }>,
+      ) => {
+        if (ev.data?.id !== id) return;
+        worker.removeEventListener('message', onMessage);
+        worker.removeEventListener('error', onError);
+        if (ev.data.ok && ev.data.result) {
+          resolve(ev.data.result);
+        } else {
+          reject(new Error(ev.data.error || 'Palette worker error'));
+        }
+      };
+      const onError = (err: ErrorEvent) => {
+        worker.removeEventListener('message', onMessage);
+        worker.removeEventListener('error', onError);
+        reject(err.error ?? new Error(err.message || 'Palette worker crashed'));
+      };
+      worker.addEventListener('message', onMessage);
+      worker.addEventListener('error', onError);
+      worker.postMessage({ id, buffer: copy.buffer, width, height }, [copy.buffer]);
+    });
+  } catch {
+    return null;
+  }
+}
+
 export async function extractPaletteFromDataUrl(
   dataUrl: string,
   preferDark?: boolean,
@@ -370,6 +416,18 @@ export async function extractPaletteFromDataUrl(
         }
         ctx.drawImage(img, 0, 0, size, size);
         const imageData = ctx.getImageData(0, 0, size, size);
+        canvas.width = 0;
+        canvas.height = 0;
+        const workerPromise = runPaletteInWorker(imageData.data, size, size);
+        if (workerPromise) {
+          workerPromise
+            .then((raw) => resolve(buildThemeFromImagePalette(raw, preferDark)))
+            .catch(() => {
+              const fallback = extractPaletteFromPixels(imageData.data, size, size);
+              resolve(buildThemeFromImagePalette(fallback, preferDark));
+            });
+          return;
+        }
         const raw = extractPaletteFromPixels(imageData.data, size, size);
         resolve(buildThemeFromImagePalette(raw, preferDark));
       } catch (err) {

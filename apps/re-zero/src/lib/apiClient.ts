@@ -44,6 +44,7 @@ import {
   type ClientDiagnosticEvent,
   type CreateEqPresetRequest,
   type CreatePlaylistRequest,
+  type CreateProfileRequest,
   type DailyMix,
   type DeleteResponse,
   type DiagnosticsSnapshot,
@@ -81,6 +82,8 @@ import {
   type Playlist,
   type PlaylistSummary,
   type PlaylistsResponse,
+  type Profile,
+  type ProfilesListResponse,
   type QueueJumpRequest,
   type QueueMoveRequest,
   type QueuePlayRequest,
@@ -92,11 +95,13 @@ import {
   type RemoteStatus,
   type ReorderPlaylistTracksRequest,
   type SearchFilterSource,
+  type SearchHistoryItem,
   type SearchResult,
   type SpotifyCredentialsRequest,
   type SpotifyCredentialsResponse,
   type Track,
   type UpdatePlaylistRequest,
+  type UpdateProfileRequest,
   type YtDlpCheckUpdateResponse,
   type YtDlpUpdateResponse,
 } from '@kaijin-re-zero/shared';
@@ -911,6 +916,70 @@ export class KaijinApiClient {
       method: 'POST',
       body: {},
       schema: RemoteStatusSchema,
+    });
+  }
+
+  // --- Multi-User Profiles & Per-Profile Search History ---
+
+  listProfiles(): Promise<ProfilesListResponse> {
+    return this.request<ProfilesListResponse>('/api/profiles');
+  }
+
+  createProfile(
+    payload: CreateProfileRequest,
+  ): Promise<{ profile: Profile; profiles: Profile[]; activeProfileId: string }> {
+    return this.request('/api/profiles', {
+      method: 'POST',
+      body: payload,
+    });
+  }
+
+  updateProfile(
+    id: string,
+    payload: UpdateProfileRequest,
+  ): Promise<{ profile: Profile; profiles: Profile[]; activeProfileId: string }> {
+    return this.request(`/api/profiles/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: payload,
+    });
+  }
+
+  deleteProfile(id: string): Promise<{
+    deleted: boolean;
+    deletedWasActive: boolean;
+    activeProfileId: string;
+    profiles: Profile[];
+  }> {
+    return this.request(`/api/profiles/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  activateProfile(id: string): Promise<{
+    profile: Profile | null;
+    activeProfileId: string;
+    profiles: Profile[];
+  }> {
+    return this.request(`/api/profiles/${encodeURIComponent(id)}/activate`, {
+      method: 'POST',
+      body: {},
+    });
+  }
+
+  getSearchHistory(limit = 12): Promise<{ items: SearchHistoryItem[] }> {
+    return this.request(`/api/search/history?limit=${Math.max(1, Math.min(50, limit))}`);
+  }
+
+  recordSearchHistory(query: string, source = 'all'): Promise<{ item: SearchHistoryItem | null }> {
+    return this.request('/api/search/history', {
+      method: 'POST',
+      body: { query, source },
+    });
+  }
+
+  clearSearchHistory(): Promise<{ cleared: boolean; deletedCount: number }> {
+    return this.request('/api/search/history', {
+      method: 'DELETE',
     });
   }
 }

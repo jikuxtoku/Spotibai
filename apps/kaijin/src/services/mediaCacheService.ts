@@ -114,9 +114,18 @@ export class MediaCacheService {
     { buffer: Buffer; meta: CachedAudioMetadata; lastAccessAt: number }
   >();
   private activeDownloads = 0;
+  private backgroundThrottled = false;
   private maxSizeGb: CacheMaxSizeGb;
   private customMaxBytesOverride: number | null = null;
   private evictInFlight = false;
+
+  setBackgroundThrottle(throttled: boolean): void {
+    this.backgroundThrottled = Boolean(throttled);
+  }
+
+  isBackgroundThrottled(): boolean {
+    return this.backgroundThrottled;
+  }
 
   constructor(
     private readonly cacheDir: string,
@@ -317,12 +326,14 @@ export class MediaCacheService {
       | 'itag'
       | 'loudnessDb'
       | 'isHls'
+      | 'cappedAt1MiB'
     >,
     trackHint: CacheTrackHint,
   ): void {
-    if (resolved.isHls) return;
+    if (resolved.isHls || resolved.cappedAt1MiB) return;
     if (this.inFlightDownloads.has(cacheKey)) return;
-    if (this.activeDownloads >= MAX_CONCURRENT_DOWNLOADS) return;
+    const maxConcurrent = this.backgroundThrottled ? 1 : MAX_CONCURRENT_DOWNLOADS;
+    if (this.activeDownloads >= maxConcurrent) return;
     if (this.getAudioEntry(cacheKey)) return;
 
     this.inFlightDownloads.add(cacheKey);
@@ -420,9 +431,10 @@ export class MediaCacheService {
       let fullBuffer: Buffer | null = null;
 
       // Fast path: if totalLength is unknown, probe chunk 0 first to discover Content-Range total
+      const chunkBytes = this.backgroundThrottled ? 512 * 1024 : DOWNLOAD_CHUNK_BYTES;
       let firstChunk: Buffer | null = null;
       if (!totalLength || totalLength <= 0) {
-        const probeEnd = DOWNLOAD_CHUNK_BYTES - 1;
+        const probeEnd = chunkBytes - 1;
         const res = await fetch(resolved.url, {
           headers: {
             'User-Agent': userAgent,
@@ -454,7 +466,9 @@ export class MediaCacheService {
         }
       }
 
-      // Parallel 4x1MB download for normal tracks (<= 48 MB) -> finishes in ~130-200ms
+      // Parallel 4x1MB download for normal tracks (<= 48 MB) -> finishes in ~130-200ms.
+      // When unfocused/gaming (`backgroundThrottled`), drop to 1 sequential 512 KB stream with
+      // gentle 150ms yields between chunks to avoid router bufferbloat / ping spikes.
       if (
         !fullBuffer &&
         totalLength !== undefined &&
@@ -462,17 +476,19 @@ export class MediaCacheService {
         totalLength <= PARALLEL_MAX_TOTAL_BYTES
       ) {
         const ranges: Array<{ start: number; end: number }> = [];
-        for (let pos = offset; pos < totalLength; pos += DOWNLOAD_CHUNK_BYTES) {
+        for (let pos = offset; pos < totalLength; pos += chunkBytes) {
           ranges.push({
             start: pos,
-            end: Math.min(totalLength - 1, pos + DOWNLOAD_CHUNK_BYTES - 1),
+            end: Math.min(totalLength - 1, pos + chunkBytes - 1),
           });
         }
 
         const results = new Array<Buffer | null>(ranges.length).fill(null);
         let nextIdx = 0;
         let failed = false;
-        const workerCount = Math.min(PARALLEL_DOWNLOAD_CONCURRENCY, ranges.length);
+        const workerCount = this.backgroundThrottled
+          ? 1
+          : Math.min(PARALLEL_DOWNLOAD_CONCURRENCY, ranges.length);
 
         await Promise.all(
           Array.from({ length: workerCount }, async () => {
@@ -485,6 +501,9 @@ export class MediaCacheService {
                 return;
               }
               results[i] = slice;
+              if (this.backgroundThrottled && nextIdx < ranges.length) {
+                await new Promise((r) => setTimeout(r, 150));
+              }
             }
           }),
         );

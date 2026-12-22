@@ -155,8 +155,21 @@ export function transitionPlayerMachine(
         typeof event.durationMs === 'number' && Number.isFinite(event.durationMs) && event.durationMs > 0
           ? Math.round(event.durationMs)
           : state.durationMs;
+      // If `<audio>` discovers a real finite duration > 0, clear any stale false `isStream`/`LIVE` flag
+      const hydratedTrack =
+        state.currentTrack &&
+        nextDuration > 0 &&
+        (state.currentTrack.isStream || !state.currentTrack.isSeekable || state.currentTrack.durationMs <= 0)
+          ? {
+              ...state.currentTrack,
+              durationMs: nextDuration,
+              isStream: false,
+              isSeekable: true,
+            }
+          : state.currentTrack;
       return {
         ...state,
+        currentTrack: hydratedTrack,
         durationMs: nextDuration,
         positionMs: clampPosition(event.positionMs, nextDuration),
       };

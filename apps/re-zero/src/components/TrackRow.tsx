@@ -32,7 +32,47 @@ interface TrackRowProps {
   subtitleExtra?: string;
 }
 
-export const TrackRow: React.FC<TrackRowProps> = ({
+const AddToPlaylistMenu: React.FC<{
+  track: Track;
+  onClose: () => void;
+}> = ({ track, onClose }) => {
+  const playlists = useLibraryStore((s) => s.playlists);
+  const addTrackToPlaylist = useLibraryStore((s) => s.addTrackToPlaylist);
+
+  return (
+    <div className="rz-panel absolute right-0 top-[calc(100%+4px)] z-40 w-52 rounded-2xl p-1.5 text-[12.5px]">
+      <p className="px-2.5 py-1 text-[10.5px] font-semibold uppercase tracking-wider text-[#6E6E73] dark:text-[#98989F]">
+        Add to Playlist
+      </p>
+      {playlists.length === 0 ? (
+        <p className="px-2.5 py-2 text-[12px] text-[#6E6E73] dark:text-[#98989F]">
+          No playlists yet — create one in Library.
+        </p>
+      ) : (
+        <div className="rz-scroll max-h-48 overflow-y-auto">
+          {playlists.map((pl) => (
+            <button
+              key={pl.id}
+              type="button"
+              onClick={() => {
+                onClose();
+                void addTrackToPlaylist(pl.id, track);
+              }}
+              className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[#111111] transition hover:bg-black/[0.05] dark:text-[#F5F5F7] dark:hover:bg-white/[0.08]"
+            >
+              <span className="truncate font-medium">{pl.name}</span>
+              <span className="shrink-0 text-[11px] text-[#6E6E73] dark:text-[#98989F]">
+                {pl.trackCount}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const TrackRowInner: React.FC<TrackRowProps> = ({
   track,
   index,
   isCurrent = false,
@@ -49,8 +89,6 @@ export const TrackRow: React.FC<TrackRowProps> = ({
 
   const isFavorited = useLibraryStore((s) => Boolean(s.favoriteIds[track.identifier]));
   const toggleFavorite = useLibraryStore((s) => s.toggleFavorite);
-  const playlists = useLibraryStore((s) => s.playlists);
-  const addTrackToPlaylist = useLibraryStore((s) => s.addTrackToPlaylist);
   const openTrackContextMenu = useUiStore((s) => s.openTrackContextMenu);
   const pushRoute = useUiStore((s) => s.pushRoute);
 
@@ -136,6 +174,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
           alt={displayTitle}
           className="h-full w-full"
           iconSize={18}
+          sizeHint="thumb"
         />
         <span className="absolute inset-0 flex items-center justify-center bg-black/40 text-white opacity-0 transition-opacity group-hover:opacity-100">
           <Play size={16} fill="currentColor" className="translate-x-[1px]" />
@@ -217,35 +256,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
           </button>
 
           {menuOpen && (
-            <div className="rz-panel absolute right-0 top-[calc(100%+4px)] z-40 w-52 rounded-2xl p-1.5 text-[12.5px]">
-              <p className="px-2.5 py-1 text-[10.5px] font-semibold uppercase tracking-wider text-[#6E6E73] dark:text-[#98989F]">
-                Add to Playlist
-              </p>
-              {playlists.length === 0 ? (
-                <p className="px-2.5 py-2 text-[12px] text-[#6E6E73] dark:text-[#98989F]">
-                  No playlists yet — create one in Library.
-                </p>
-              ) : (
-                <div className="rz-scroll max-h-48 overflow-y-auto">
-                  {playlists.map((pl) => (
-                    <button
-                      key={pl.id}
-                      type="button"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        void addTrackToPlaylist(pl.id, track);
-                      }}
-                      className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[#111111] transition hover:bg-black/[0.05] dark:text-[#F5F5F7] dark:hover:bg-white/[0.08]"
-                    >
-                      <span className="truncate font-medium">{pl.name}</span>
-                      <span className="shrink-0 text-[11px] text-[#6E6E73] dark:text-[#98989F]">
-                        {pl.trackCount}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
+            <AddToPlaylistMenu track={track} onClose={() => setMenuOpen(false)} />
           )}
         </div>
 
@@ -286,3 +297,5 @@ export const TrackRow: React.FC<TrackRowProps> = ({
     </div>
   );
 };
+
+export const TrackRow = React.memo(TrackRowInner);

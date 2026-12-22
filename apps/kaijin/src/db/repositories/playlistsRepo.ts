@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
-import { asc, eq } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import {
+  DEFAULT_PROFILE_ID,
   SearchSourceSchema,
   type Playlist,
   type PlaylistSummary,
@@ -45,40 +46,14 @@ function mapSummaryRow(row: RawPlaylistSummaryRow): PlaylistSummary {
 }
 
 export class PlaylistsRepository {
-  constructor(private readonly client: DbClient) {}
+  constructor(
+    private readonly client: DbClient,
+    private readonly getActiveProfileId: () => string = () => DEFAULT_PROFILE_ID,
+  ) {}
 
   listSummaries(): PlaylistSummary[] {
+    const pid = this.getActiveProfileId();
     const rows = this.client.sqlite
-      .prepare<[], RawPlaylistSummaryRow>(`
-        SELECT
-          p.id,
-          p.name,
-          p.description,
-          p.cover_url,
-          p.source_url,
-          p.created_at,
-          p.updated_at,
-          COUNT(pt.id) AS track_count,
-          COALESCE(SUM(pt.duration_ms), 0) AS total_duration_ms,
-          (
-            SELECT pt2.artwork_url
-            FROM playlist_tracks pt2
-            WHERE pt2.playlist_id = p.id AND pt2.artwork_url IS NOT NULL
-            ORDER BY pt2.position ASC
-            LIMIT 1
-          ) AS first_artwork_url
-        FROM playlists p
-        LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id
-        GROUP BY p.id
-        ORDER BY p.updated_at DESC, p.created_at DESC
-      `)
-      .all();
-
-    return rows.map(mapSummaryRow);
-  }
-
-  getSummaryById(id: string): PlaylistSummary | null {
-    const row = this.client.sqlite
       .prepare<[string], RawPlaylistSummaryRow>(`
         SELECT
           p.id,
@@ -99,10 +74,42 @@ export class PlaylistsRepository {
           ) AS first_artwork_url
         FROM playlists p
         LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id
-        WHERE p.id = ?
+        WHERE p.profile_id = ?
+        GROUP BY p.id
+        ORDER BY p.updated_at DESC, p.created_at DESC
+      `)
+      .all(pid);
+
+    return rows.map(mapSummaryRow);
+  }
+
+  getSummaryById(id: string): PlaylistSummary | null {
+    const pid = this.getActiveProfileId();
+    const row = this.client.sqlite
+      .prepare<[string, string], RawPlaylistSummaryRow>(`
+        SELECT
+          p.id,
+          p.name,
+          p.description,
+          p.cover_url,
+          p.source_url,
+          p.created_at,
+          p.updated_at,
+          COUNT(pt.id) AS track_count,
+          COALESCE(SUM(pt.duration_ms), 0) AS total_duration_ms,
+          (
+            SELECT pt2.artwork_url
+            FROM playlist_tracks pt2
+            WHERE pt2.playlist_id = p.id AND pt2.artwork_url IS NOT NULL
+            ORDER BY pt2.position ASC
+            LIMIT 1
+          ) AS first_artwork_url
+        FROM playlists p
+        LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id
+        WHERE p.id = ? AND p.profile_id = ?
         GROUP BY p.id
       `)
-      .get(id);
+      .get(id, pid);
 
     return row ? mapSummaryRow(row) : null;
   }
@@ -127,8 +134,8 @@ export class PlaylistsRepository {
       title: row.title,
       author: row.author,
       durationMs: row.durationMs,
-      isStream: row.durationMs === 0,
-      isSeekable: row.durationMs > 0,
+      isStream: false,
+      isSeekable: true,
       uri: row.uri,
       artworkUrl: row.artworkUrl,
       source: normalizeSource(row.source),
@@ -142,9 +149,12 @@ export class PlaylistsRepository {
   }
 
   getByName(name: string): Playlist | null {
+    const pid = this.getActiveProfileId();
     const row = this.client.sqlite
-      .prepare<[string], { id: string }>(`SELECT id FROM playlists WHERE name = ? COLLATE NOCASE`)
-      .get(name.trim());
+      .prepare<[string, string], { id: string }>(
+        `SELECT id FROM playlists WHERE profile_id = ? AND name = ? COLLATE NOCASE`,
+      )
+      .get(pid, name.trim());
     if (!row) return null;
     return this.getById(row.id);
   }
@@ -155,14 +165,17 @@ export class PlaylistsRepository {
     coverUrl?: string | null;
     sourceUrl?: string | null;
   }): Playlist {
+    const pid = this.getActiveProfileId();
     const cleanName = input.name.trim();
     if (!cleanName) {
       throw badRequest('Playlist name cannot be empty', 'INVALID_PLAYLIST_NAME');
     }
 
     const existing = this.client.sqlite
-      .prepare<[string], { id: string }>(`SELECT id FROM playlists WHERE name = ? COLLATE NOCASE`)
-      .get(cleanName);
+      .prepare<[string, string], { id: string }>(
+        `SELECT id FROM playlists WHERE profile_id = ? AND name = ? COLLATE NOCASE`,
+      )
+      .get(pid, cleanName);
     if (existing) {
       throw conflict(`A playlist named "${cleanName}" already exists`, 'PLAYLIST_NAME_EXISTS');
     }
@@ -174,6 +187,7 @@ export class PlaylistsRepository {
       .insert(playlists)
       .values({
         id,
+        profileId: pid,
         name: cleanName,
         description: input.description ?? null,
         coverUrl: input.coverUrl ?? null,
@@ -201,6 +215,7 @@ export class PlaylistsRepository {
     id: string,
     patch: { name?: string; description?: string | null; coverUrl?: string | null },
   ): PlaylistSummary | null {
+    const pid = this.getActiveProfileId();
     const current = this.getSummaryById(id);
     if (!current) return null;
 
@@ -211,10 +226,10 @@ export class PlaylistsRepository {
 
     if (patch.name !== undefined && nextName.toLowerCase() !== current.name.toLowerCase()) {
       const dupe = this.client.sqlite
-        .prepare<[string, string], { id: string }>(
-          `SELECT id FROM playlists WHERE name = ? COLLATE NOCASE AND id != ?`,
+        .prepare<[string, string, string], { id: string }>(
+          `SELECT id FROM playlists WHERE profile_id = ? AND name = ? COLLATE NOCASE AND id != ?`,
         )
-        .get(nextName, id);
+        .get(pid, nextName, id);
       if (dupe) {
         throw conflict(`A playlist named "${nextName}" already exists`, 'PLAYLIST_NAME_EXISTS');
       }
@@ -229,14 +244,18 @@ export class PlaylistsRepository {
         coverUrl: patch.coverUrl !== undefined ? patch.coverUrl : current.coverUrl,
         updatedAt: now,
       })
-      .where(eq(playlists.id, id))
+      .where(and(eq(playlists.id, id), eq(playlists.profileId, pid)))
       .run();
 
     return this.getSummaryById(id);
   }
 
   delete(id: string): boolean {
-    const res = this.client.db.delete(playlists).where(eq(playlists.id, id)).run();
+    const pid = this.getActiveProfileId();
+    const res = this.client.db
+      .delete(playlists)
+      .where(and(eq(playlists.id, id), eq(playlists.profileId, pid)))
+      .run();
     return res.changes > 0;
   }
 

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Menu, Tray, nativeImage } from 'electron';
-import { stripEmojis } from '@kaijin-re-zero/shared';
+import { stripEmojis, type EfficiencyMode } from '@kaijin-re-zero/shared';
 
 export type TrayMediaAction = 'toggle' | 'next' | 'previous';
 
@@ -10,6 +10,7 @@ export interface TrayState {
   trackTitle?: string | null;
   playing?: boolean;
   isMini?: boolean;
+  efficiencyMode?: EfficiencyMode;
 }
 
 export interface TrayControllerCallbacks {
@@ -17,6 +18,7 @@ export interface TrayControllerCallbacks {
   onToggleWindow: () => void;
   onToggleMiniMode: () => void;
   onMediaAction: (action: TrayMediaAction) => void;
+  onSetEfficiencyMode?: (mode: EfficiencyMode) => void;
   onQuit: () => void;
 }
 
@@ -31,6 +33,7 @@ export class TrayController {
     trackTitle: null,
     playing: false,
     isMini: false,
+    efficiencyMode: 'auto',
   };
   private readonly callbacks: TrayControllerCallbacks;
 
@@ -63,6 +66,7 @@ export class TrayController {
       trackTitle: next.trackTitle ?? null,
       playing: Boolean(next.playing),
       isMini: typeof next.isMini === 'boolean' ? next.isMini : this.state.isMini,
+      efficiencyMode: next.efficiencyMode ?? this.state.efficiencyMode,
     };
     this.refresh();
   }
@@ -72,6 +76,15 @@ export class TrayController {
     this.state = {
       ...this.state,
       isMini,
+    };
+    this.refresh();
+  }
+
+  setEfficiencyMode(mode: EfficiencyMode): void {
+    if (this.state.efficiencyMode === mode) return;
+    this.state = {
+      ...this.state,
+      efficiencyMode: mode,
     };
     this.refresh();
   }
@@ -141,6 +154,29 @@ export class TrayController {
         type: 'checkbox',
         checked: Boolean(this.state.isMini),
         click: () => this.callbacks.onToggleMiniMode(),
+      },
+      {
+        label: 'Efficiency Mode',
+        submenu: [
+          {
+            label: 'Off',
+            type: 'radio',
+            checked: this.state.efficiencyMode === 'off',
+            click: () => this.callbacks.onSetEfficiencyMode?.('off'),
+          },
+          {
+            label: 'Automatic',
+            type: 'radio',
+            checked: !this.state.efficiencyMode || this.state.efficiencyMode === 'auto',
+            click: () => this.callbacks.onSetEfficiencyMode?.('auto'),
+          },
+          {
+            label: 'On',
+            type: 'radio',
+            checked: this.state.efficiencyMode === 'on',
+            click: () => this.callbacks.onSetEfficiencyMode?.('on'),
+          },
+        ],
       },
       {
         label: 'Show / Hide Spotibai',

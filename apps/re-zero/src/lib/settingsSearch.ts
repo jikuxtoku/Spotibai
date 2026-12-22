@@ -3,6 +3,7 @@ export type SettingsSectionId =
   | 'shortcuts'
   | 'appearance'
   | 'desktop'
+  | 'performance'
   | 'sources'
   | 'remote'
   | 'cache'
@@ -107,6 +108,32 @@ export const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
           'music folder',
           'local files',
           'rescan',
+          'profile',
+          'profiles',
+          'picker',
+          'startup',
+          'multi-user',
+          'who is listening',
+        ],
+      },
+      {
+        id: 'performance',
+        group: 'interface',
+        title: 'Performance',
+        subtitle: 'Efficiency Mode, gaming FPS protection, and GPU/CPU budget.',
+        keywords: [
+          'efficiency',
+          'efficiency mode',
+          'performance',
+          'performance mode',
+          'battery',
+          'power saver',
+          'gpu',
+          'cpu',
+          'fps',
+          'low power',
+          'fullscreen',
+          'valorant',
         ],
       },
     ],

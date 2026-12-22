@@ -10,6 +10,8 @@ import type { EqRepository } from '../db/repositories/eqRepo.js';
 import type { FavoritesRepository } from '../db/repositories/favoritesRepo.js';
 import type { HistoryRepository } from '../db/repositories/historyRepo.js';
 import type { PlaylistsRepository } from '../db/repositories/playlistsRepo.js';
+import type { ProfileRepository } from '../db/repositories/profileRepo.js';
+import type { SearchHistoryRepository } from '../db/repositories/searchHistoryRepo.js';
 import type { SessionRepository } from '../db/repositories/sessionRepo.js';
 import type { ArtistProfileService } from '../services/artistProfileService.js';
 import type { DiagnosticsService } from '../services/diagnosticsService.js';
@@ -29,6 +31,7 @@ import { registerHealthRoutes } from './routes/health.js';
 import { registerLibraryRoutes } from './routes/library.js';
 import { registerLyricsRoutes } from './routes/lyrics.js';
 import { registerPlayerRoutes } from './routes/player.js';
+import { registerProfileRoutes } from './routes/profiles.js';
 import { registerQueueRoutes } from './routes/queue.js';
 import { registerRemoteRoutes } from './routes/remote.js';
 import { registerSearchRoutes } from './routes/search.js';
@@ -47,6 +50,13 @@ export interface BridgeServerDeps {
   eqRepo: EqRepository;
   cacheRepo?: CacheRepository;
   sessionRepo?: SessionRepository;
+  profileRepo?: ProfileRepository;
+  searchHistoryRepo?: SearchHistoryRepository;
+  getActiveProfileId?: () => string;
+  setActiveProfile?: (profileId: string) => {
+    profile: ReturnType<ProfileRepository['getById']>;
+    activeProfileId: string;
+  };
   localMusicService: LocalMusicService;
   lyricsService: LyricsService;
   mediaCacheService?: MediaCacheService;
@@ -140,7 +150,15 @@ export class KaijinBridgeServer {
     registerSearchRoutes(this.app, {
       controller: deps.controller,
       localMusicService: deps.localMusicService,
+      searchHistoryRepo: deps.searchHistoryRepo,
     });
+    if (deps.profileRepo && deps.getActiveProfileId && deps.setActiveProfile) {
+      registerProfileRoutes(this.app, {
+        profileRepo: deps.profileRepo,
+        getActiveProfileId: deps.getActiveProfileId,
+        setActiveProfile: deps.setActiveProfile,
+      });
+    }
     registerLibraryRoutes(this.app, {
       controller: deps.controller,
       historyRepo: deps.historyRepo,

@@ -5,6 +5,7 @@ import {
   type CacheMaxSizeGb,
   type DiagnosticsSnapshot,
   type DoubleClickTrackAction,
+  type EfficiencyMode,
   type HotkeysConfig,
   type LogEntry,
   type LogLevel,
@@ -35,6 +36,7 @@ import {
   Terminal,
   Trash2,
   X,
+  Zap,
 } from 'lucide-react';
 import { SoundCloudMark, SpotifyMark, YouTubeMusicMark } from '@/components/BrandIcons';
 import {
@@ -50,6 +52,7 @@ import {
 import { LiquidMorphPill, LiquidMorphView } from '@/components/LiquidMorph';
 import { ThemePreviewCard } from '@/components/ThemePreviewCard';
 import { apiClient } from '@/lib/apiClient';
+import { bakeCustomBackground } from '@/lib/backgroundBaker';
 import { formatFileSize } from '@/lib/format';
 import { localAudioEngine, type LocalAudioDiagnostics } from '@/lib/localAudioEngine';
 import { extractPaletteFromDataUrl } from '@/lib/paletteExtractor';
@@ -62,10 +65,12 @@ import { socketClient } from '@/lib/socketClient';
 import {
   DEFAULT_CUSTOM_BACKGROUND,
   DEFAULT_PREFS,
+  hydrateCustomBackground,
   useConnectionStore,
 } from '@/store/useConnectionStore';
 import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlayerStore } from '@/store/usePlayerStore';
+import { useProfileStore } from '@/store/useProfileStore';
 import { isDarkTheme, useUiStore } from '@/store/useUiStore';
 
 const THEME_PRESETS: Array<{ id: ThemeMode; title: string; subtitle: string }> = [
@@ -206,6 +211,8 @@ function renderSectionIcon(id: SettingsSectionId): React.ReactNode {
       return <SolidPaletteIcon size={14} />;
     case 'desktop':
       return <SolidDesktopIcon size={14} />;
+    case 'performance':
+      return <Zap size={14} strokeWidth={2.2} />;
     case 'sources':
       return <Radio size={14} strokeWidth={2.2} />;
     case 'remote':
@@ -269,6 +276,7 @@ interface SliderControlProps {
   step?: number;
   disabled?: boolean;
   onChange: (val: number) => void;
+  onCommit?: (val: number) => void;
 }
 
 const SliderControl: React.FC<SliderControlProps> = ({
@@ -280,6 +288,7 @@ const SliderControl: React.FC<SliderControlProps> = ({
   step = 1,
   disabled,
   onChange,
+  onCommit,
 }) => {
   const pct = max > min ? Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100)) : 0;
   return (
@@ -307,6 +316,9 @@ const SliderControl: React.FC<SliderControlProps> = ({
           value={value}
           disabled={disabled}
           onChange={(e) => onChange(Number(e.target.value))}
+          onPointerUp={onCommit ? (e) => onCommit(Number(e.currentTarget.value)) : undefined}
+          onKeyUp={onCommit ? (e) => onCommit(Number(e.currentTarget.value)) : undefined}
+          onBlur={onCommit ? (e) => onCommit(Number(e.currentTarget.value)) : undefined}
           className="rz-range relative z-10 w-full"
         />
       </div>
@@ -345,6 +357,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
   const canGoBack = useUiStore((s) => s.canGoBack);
   const pushRoute = useUiStore((s) => s.pushRoute);
   const isLowPowerMode = useUiStore((s) => s.isLowPowerMode);
+  const efficiencyState = useUiStore((s) => s.efficiencyState);
+  const setEfficiencyState = useUiStore((s) => s.setEfficiencyState);
   const customBackgroundDataUrl = useUiStore((s) => s.customBackgroundDataUrl);
   const setCustomBackgroundDataUrl = useUiStore((s) => s.setCustomBackgroundDataUrl);
 
@@ -465,13 +479,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
   };
 
   useEffect(() => {
+    if (activeSection !== 'playback') return;
     void enumerateOutputDevices();
     const mediaDevices = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined;
     if (!mediaDevices?.addEventListener) return;
     const onDeviceChange = () => void enumerateOutputDevices();
     mediaDevices.addEventListener('devicechange', onDeviceChange);
     return () => mediaDevices.removeEventListener('devicechange', onDeviceChange);
-  }, []);
+  }, [activeSection]);
 
   useEffect(() => {
     let mounted = true;
@@ -1020,22 +1035,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
         return;
       }
 
-      const palette = await extractPaletteFromDataUrl(
-        res.dataUrl,
-        isDarkTheme(preferences.theme),
-      );
+      const dark = isDarkTheme(preferences.theme);
+      const palette = await extractPaletteFromDataUrl(res.dataUrl, dark);
       setCustomBackgroundDataUrl(res.dataUrl);
-      await updatePreferences({
-        customBackground: {
-          ...preferences.customBackground,
-          enabled: true,
-          imageFileName: res.fileName,
-          accentOverride: null,
-          surfaceOverride: null,
-          textOverride: null,
-          extractedPalette: palette,
-        },
-      });
+      const nextBg = {
+        ...preferences.customBackground,
+        enabled: true,
+        imageFileName: res.fileName,
+        accentOverride: null,
+        surfaceOverride: null,
+        textOverride: null,
+        extractedPalette: palette,
+      };
+      const baked = await bakeCustomBackground(res.dataUrl, {
+        blurPx: nextBg.blurPx,
+        dimPercent: nextBg.dimPercent,
+        dark,
+      }).catch(() => null);
+      if (baked?.dataUrl) {
+        useUiStore.getState().setCustomBackgroundBakedUrl(baked.dataUrl);
+        void window.reZero?.backgrounds
+          ?.saveBaked?.(res.fileName, baked.dataUrl, nextBg.blurPx, nextBg.dimPercent, dark)
+          .catch(() => undefined);
+      }
+      await updatePreferences({ customBackground: nextBg });
       pushToast('success', 'Custom background applied with WCAG AA color sync');
     } catch (err) {
       pushToast(
@@ -1049,12 +1072,57 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
 
   const handleRemoveCustomBackground = async () => {
     await window.reZero?.backgrounds?.clear?.();
+    useUiStore.getState().setCustomBackgroundPreviewing(false);
     setCustomBackgroundDataUrl(null);
     await updatePreferences({
       customBackground: { ...DEFAULT_CUSTOM_BACKGROUND },
     });
     pushToast('info', 'Custom background removed');
   };
+
+  const handleSetEfficiencyMode = async (mode: EfficiencyMode) => {
+    if (window.reZero?.efficiency?.setMode) {
+      try {
+        const nextState = await window.reZero.efficiency.setMode(mode);
+        setEfficiencyState(nextState);
+        document.documentElement.classList.toggle('rz-efficiency-mode', nextState.active);
+      } catch {
+        // Fall through to preferences save
+      }
+    }
+    await updatePreferences({
+      efficiencyMode: mode,
+      performanceMode: mode === 'on',
+    });
+    pushToast(
+      'success',
+      mode === 'auto'
+        ? 'Efficiency Mode set to Automatic'
+        : mode === 'on'
+          ? 'Efficiency Mode enabled'
+          : 'Efficiency Mode turned off',
+    );
+  };
+
+  const efficiencyModeValue: EfficiencyMode =
+    efficiencyState?.mode ?? preferences.efficiencyMode ?? (preferences.performanceMode ? 'on' : 'auto');
+  const efficiencyReasonLabel = (() => {
+    if (!efficiencyState?.active) return 'Standby — Full Quality';
+    switch (efficiencyState.reason) {
+      case 'manual':
+        return 'Active — Manual';
+      case 'battery':
+        return 'Active — Battery';
+      case 'power-saver':
+        return 'Active — Power Saver';
+      case 'fullscreen-game':
+        return 'Active — Fullscreen Game';
+      case 'unfocused':
+        return 'Active — Unfocused';
+      default:
+        return 'Active';
+    }
+  })();
 
   return (
     <div className="flex h-full min-h-0 w-full overflow-hidden">
@@ -1087,7 +1155,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
         </div>
 
         {/* Grouped Navigation */}
-        <nav className="rz-scroll flex-1 space-y-4 overflow-y-auto pr-0.5" aria-label="Settings sections">
+        <nav className="rz-scroll flex-1 space-y-3 overflow-y-auto pr-0.5" aria-label="Settings sections">
           {filteredGroups.length === 0 ? (
             <div className="px-2 py-8 text-center text-[12px] text-[#6E6E73] dark:text-[#98989F]">
               No matching settings
@@ -1095,7 +1163,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
           ) : (
             filteredGroups.map((group) => (
               <div key={group.id}>
-                <p className="mb-1.5 px-2.5 text-[11px] font-semibold tracking-wide text-[#6E6E73] dark:text-[#8E8E96]">
+                <p className="mb-1 px-2.5 text-[11px] font-semibold tracking-wide text-[#6E6E73] dark:text-[#8E8E96]">
                   {group.label}
                 </p>
                 <div className="flex flex-col gap-0.5">
@@ -1106,7 +1174,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
                         key={item.id}
                         type="button"
                         onClick={() => setActiveSection(item.id)}
-                        className={`relative flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] font-medium transition ${
+                        className={`relative flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-[13px] font-medium transition ${
                           active
                             ? 'text-[#111111] font-semibold dark:text-[#F5F5F7]'
                             : 'text-[#55555B] hover:bg-black/[0.04] hover:text-[#111111] dark:text-[#A1A1AA] dark:hover:bg-white/[0.06] dark:hover:text-[#F5F5F7]'
@@ -1152,7 +1220,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
             </div>
           </div>
           <span className="text-[10.5px] font-semibold tabular-nums text-[#6E6E73] dark:text-[#8E8E96]">
-            v2.0.1
+            v2.1.0
           </span>
         </div>
       </aside>
@@ -1561,10 +1629,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
                   />
                   <SliderControl
                     label="Backdrop Blur Intensity"
-                    valueLabel={`${preferences.blurIntensity}px`}
-                    value={preferences.blurIntensity}
+                    valueLabel={`${Math.min(16, preferences.blurIntensity)}px`}
+                    value={Math.min(16, preferences.blurIntensity)}
                     min={8}
-                    max={32}
+                    max={16}
                     disabled={preferences.performanceMode}
                     onChange={(v) => void updatePreferences({ blurIntensity: v })}
                   />
@@ -1585,12 +1653,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
                     onChange={(v) => void updatePreferences({ dynamicTintIntensity: v })}
                   />
                   <div className="h-px bg-black/[0.06] dark:bg-white/[0.07]" />
-                  <ToggleSwitch
-                    checked={preferences.performanceMode}
-                    onChange={(v) => void updatePreferences({ performanceMode: v })}
-                    label="Always-On Performance Mode"
-                    description="Permanently disable backdrop blur and ambient animations to minimize GPU load."
-                  />
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <p className="text-[13px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
+                        Efficiency & GPU Mode
+                      </p>
+                      <p className="mt-0.5 text-[12px] text-[#6E6E73] dark:text-[#98989F]">
+                        Managed in Performance settings ({efficiencyReasonLabel}).
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSection('performance')}
+                      className="shrink-0 rounded-xl bg-black/[0.06] px-3 py-1.5 text-[12px] font-semibold text-[#111111] transition hover:bg-black/[0.1] dark:bg-white/[0.08] dark:text-[#F5F5F7] dark:hover:bg-white/[0.14]"
+                    >
+                      Configure
+                    </button>
+                  </div>
                 </div>
 
                 {/* Surface Texture Overlay */}
@@ -1697,7 +1776,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
                             style={{ opacity: preferences.customBackground.dimPercent / 100 }}
                           />
                           {preferences.customBackground.extractedPalette && (
-                            <div className="rz-glass-blur absolute right-2.5 bottom-2.5 flex items-center gap-1.5 rounded-full bg-black/65 px-2.5 py-1 text-[10.5px] font-semibold text-white backdrop-blur-md">
+                            <div className="absolute right-2.5 bottom-2.5 flex items-center gap-1.5 rounded-full bg-black/72 px-2.5 py-1 text-[10.5px] font-semibold text-white">
                               <span
                                 className="h-2.5 w-2.5 rounded-full border border-white/40"
                                 style={{
@@ -1756,7 +1835,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
                           min={0}
                           max={32}
                           disabled={!preferences.customBackground.enabled || preferences.performanceMode}
-                          onChange={(v) => patchCustomBg({ blurPx: v })}
+                          onChange={(v) => {
+                            useUiStore.getState().setCustomBackgroundPreviewing(true);
+                            if (!useUiStore.getState().customBackgroundDataUrl && preferences.customBackground.imageFileName) {
+                              void window.reZero?.backgrounds
+                                ?.readDataUrl(preferences.customBackground.imageFileName)
+                                .then((raw) => useUiStore.getState().setCustomBackgroundDataUrl(raw))
+                                .catch(() => undefined);
+                            }
+                            patchCustomBg({ blurPx: v });
+                          }}
+                          onCommit={(v) => {
+                            const nextBg = { ...preferences.customBackground, blurPx: v };
+                            useUiStore.getState().setCustomBackgroundPreviewing(false);
+                            void hydrateCustomBackground(nextBg, preferences.theme);
+                          }}
                         />
                       </div>
 
@@ -1767,7 +1860,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
                         min={0}
                         max={85}
                         disabled={!preferences.customBackground.enabled}
-                        onChange={(v) => patchCustomBg({ dimPercent: v })}
+                        onChange={(v) => {
+                          useUiStore.getState().setCustomBackgroundPreviewing(true);
+                          if (!useUiStore.getState().customBackgroundDataUrl && preferences.customBackground.imageFileName) {
+                            void window.reZero?.backgrounds
+                              ?.readDataUrl(preferences.customBackground.imageFileName)
+                              .then((raw) => useUiStore.getState().setCustomBackgroundDataUrl(raw))
+                              .catch(() => undefined);
+                          }
+                          patchCustomBg({ dimPercent: v });
+                        }}
+                        onCommit={(v) => {
+                          const nextBg = { ...preferences.customBackground, dimPercent: v };
+                          useUiStore.getState().setCustomBackgroundPreviewing(false);
+                          void hydrateCustomBackground(nextBg, preferences.theme);
+                        }}
                       />
 
                       <div className="h-px bg-black/[0.06] dark:bg-white/[0.07]" />
@@ -1846,16 +1953,105 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
               </>
             )}
 
+            {/* ==================== PERFORMANCE ==================== */}
+            {activeSection === 'performance' && (
+              <>
+                <div className={`${cardCls} flex flex-col gap-4`}>
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <p className="text-[13.5px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
+                        Efficiency Mode
+                      </p>
+                      <p className="mt-0.5 text-[12px] text-[#6E6E73] dark:text-[#98989F]">
+                        Control GPU compositing, Acrylic transparency, and ambient animations. Audio playback stays 100% full-quality in every mode.
+                      </p>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+                        efficiencyState?.active
+                          ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-black/[0.05] text-[#55555B] dark:bg-white/[0.08] dark:text-[#A1A1AA]'
+                      }`}
+                    >
+                      {efficiencyReasonLabel}
+                    </span>
+                  </div>
+
+                  <div
+                    role="radiogroup"
+                    aria-label="Efficiency Mode"
+                    className="inline-flex w-fit items-center gap-1 rounded-2xl bg-black/[0.05] p-1 dark:bg-white/[0.07]"
+                  >
+                    {(
+                      [
+                        { id: 'off', label: 'Off' },
+                        { id: 'auto', label: 'Automatic' },
+                        { id: 'on', label: 'On' },
+                      ] as const
+                    ).map((opt) => {
+                      const active = efficiencyModeValue === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          onClick={() => void handleSetEfficiencyMode(opt.id)}
+                          className={`relative rounded-xl px-4 py-1.5 text-[12.5px] font-semibold transition ${
+                            active
+                              ? 'text-white dark:text-[#111111]'
+                              : 'text-[#55555B] hover:text-[#111111] dark:text-[#A1A1AA] dark:hover:text-[#F5F5F7]'
+                          }`}
+                        >
+                          {active && (
+                            <LiquidMorphPill
+                              layoutId="efficiency-mode-pill"
+                              intensity="subtle"
+                              className="rounded-xl bg-[#111111] dark:bg-[#F5F5F7]"
+                            />
+                          )}
+                          <span className="relative z-10">{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="rounded-xl bg-black/[0.03] px-3.5 py-3 text-[12px] leading-relaxed text-[#55555B] dark:bg-white/[0.04] dark:text-[#B4B4BC]">
+                    <p className="font-semibold text-[#111111] dark:text-[#F5F5F7]">
+                      What Efficiency Mode optimizes
+                    </p>
+                    <ul className="mt-1.5 list-disc space-y-1 pl-4">
+                      <li>Suspends native Windows Acrylic transparency and backdrop blur for direct scanout (zero game FPS impact).</li>
+                      <li>Stops the live water-wave canvas, ambient drifting orbs, and idle CSS animations (0 GPU frames when unfocused).</li>
+                      <li>Degrades panel transitions to lightweight opacity fades while keeping EQ and 48 kHz audio completely untouched.</li>
+                      <li>Automatic activates on battery, Windows Power Saver, fullscreen D3D games, minimized, or unfocused windows.</li>
+                    </ul>
+                  </div>
+                </div>
+              </>
+            )}
+
             {/* ==================== DESKTOP & TRAY ==================== */}
             {activeSection === 'desktop' && (
               <>
                 <div className={`${cardCls} flex flex-col gap-4`}>
-                  <ToggleSwitch
-                    checked={preferences.autoGamingMode ?? true}
-                    onChange={(v) => void updatePreferences({ autoGamingMode: v })}
-                    label="Auto Low-Power Gaming Mode"
-                    description="Pause UI animations, ambient blur, and background timers when Spotibai is unfocused or minimized — audio stays glitch-free."
-                  />
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <p className="text-[13px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
+                        Auto Low-Power Gaming Mode
+                      </p>
+                      <p className="mt-0.5 text-[12px] text-[#6E6E73] dark:text-[#98989F]">
+                        Unified under Efficiency Mode ({efficiencyModeValue.toUpperCase()} — {efficiencyReasonLabel}).
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSection('performance')}
+                      className="shrink-0 rounded-xl bg-black/[0.06] px-3 py-1.5 text-[12px] font-semibold text-[#111111] transition hover:bg-black/[0.1] dark:bg-white/[0.08] dark:text-[#F5F5F7] dark:hover:bg-white/[0.14]"
+                    >
+                      Open Performance
+                    </button>
+                  </div>
                   <div className="h-px bg-black/[0.06] dark:bg-white/[0.07]" />
                   <ToggleSwitch
                     checked={preferences.minimizeToTray}
@@ -1877,6 +2073,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
                     label="Keep Local Bridge Running on Quit"
                     description="Leave the local Kaijin audio bridge running in the background after quitting."
                   />
+                </div>
+
+                {/* Profiles & Startup */}
+                <div className={`${cardCls} flex flex-col gap-4`}>
+                  <ToggleSwitch
+                    checked={Boolean(preferences.alwaysShowProfilePicker)}
+                    onChange={(v) => void updatePreferences({ alwaysShowProfilePicker: v })}
+                    label="Always show profile picker on startup"
+                    description="Always show 'Who's listening?' when Spotibai launches, even with a single profile. Shown automatically whenever 2 or more profiles exist."
+                  />
+                  <div className="h-px bg-black/[0.06] dark:bg-white/[0.07]" />
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <p className="text-[13.5px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
+                        Listener Profiles
+                      </p>
+                      <p className="mt-0.5 text-[12px] text-[#6E6E73] dark:text-[#98989F]">
+                        Create, rename, customize avatars, or switch between isolated listener profiles.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => useProfileStore.getState().openPicker(true)}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-black/[0.05] px-3.5 py-1.5 text-[12px] font-semibold text-[#111111] transition hover:bg-black/[0.09] dark:bg-white/[0.08] dark:text-[#F5F5F7] dark:hover:bg-white/[0.14]"
+                    >
+                      Manage Profiles
+                    </button>
+                  </div>
                 </div>
 
                 {/* Local Music Folder */}

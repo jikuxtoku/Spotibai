@@ -8,6 +8,7 @@ import { ArrowLeft, Disc3, Play, RefreshCw, Shuffle, UserRound } from 'lucide-re
 import { ArtworkImage } from '@/components/ArtworkImage';
 import { LiquidMorphPill } from '@/components/LiquidMorph';
 import { TrackRow } from '@/components/TrackRow';
+import { VirtualTrackList } from '@/components/VirtualTrackList';
 import { apiClient } from '@/lib/apiClient';
 import {
   DEFAULT_PASTEL_THEME,
@@ -207,7 +208,7 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
         aria-label={`${displayName} profile`}
         className={`relative shrink-0 overflow-hidden rounded-3xl border px-5 py-5 transition-colors duration-300 sm:px-7 sm:py-6 ${
           glass
-            ? 'rz-glass-blur border-white/60 bg-white/60 backdrop-blur-md dark:border-white/[0.14] dark:bg-white/[0.055]'
+            ? 'border-white/55 bg-white/75 dark:border-white/[0.14] dark:bg-white/[0.06]'
             : 'border-black/[0.075] bg-white/85 dark:border-white/[0.1] dark:bg-white/[0.04]'
         }`}
         style={{
@@ -418,8 +419,13 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
             )}
           </div>
 
-          <div className="flex shrink-0 flex-col gap-0.5">
-            {sortedItems.map((item, idx) => {
+          <VirtualTrackList
+            items={sortedItems}
+            itemHeight={62}
+            overscan={8}
+            className="flex shrink-0 flex-col gap-0.5"
+            getKey={(item) => item.track.identifier}
+            renderItem={(item, idx) => {
               const parts: string[] = [];
               if (item.viewCount !== null && item.viewCount > 0) {
                 parts.push(`${formatCompactNumber(item.viewCount)} plays`);
@@ -432,7 +438,6 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
               }
               return (
                 <TrackRow
-                  key={item.track.identifier}
                   track={item.track}
                   index={idx}
                   isCurrent={currentTrackId === item.track.identifier}
@@ -440,8 +445,8 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
                   onPlayNow={() => void playTrack(item.track, 'now')}
                 />
               );
-            })}
-          </div>
+            }}
+          />
 
           {/* Albums / Releases (only rendered when real releases exist) */}
           {profile.releases.length > 0 && (

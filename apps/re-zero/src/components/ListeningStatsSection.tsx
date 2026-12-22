@@ -2,6 +2,7 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import type { ListeningStats } from '@kaijin-re-zero/shared';
 import { useLiquidMorph, usePrefersReducedMotion } from '@/components/LiquidMorph';
+import { animationScheduler } from '@/lib/animationScheduler';
 import { formatCompactNumber, formatDurationSummary } from '@/lib/format';
 import { isDarkTheme, isGlassTheme, useUiStore } from '@/store/useUiStore';
 
@@ -10,6 +11,7 @@ interface ListeningStatsSectionProps {
 }
 
 function useCountUp(target: number, active: boolean, skip: boolean, durationMs = 620): number {
+  const id = useId();
   const [val, setVal] = useState<number>(() => (skip ? target : 0));
   const currentRef = useRef<number>(skip ? target : 0);
 
@@ -28,37 +30,27 @@ function useCountUp(target: number, active: boolean, skip: boolean, durationMs =
       return;
     }
 
-    let cancelled = false;
-    let rafId: number | null = null;
+    const taskId = `count-up:${id}`;
     const start = performance.now();
 
-    const tick = (now: number) => {
-      if (cancelled) return;
-      const t = Math.min(1, (now - start) / durationMs);
-      // easeOutCubic
-      const eased = 1 - Math.pow(1 - t, 3);
-      const next = Math.round(from + (target - from) * eased);
-      currentRef.current = next;
-      setVal(next);
+    return animationScheduler.register(taskId, {
+      onFrame: (now) => {
+        const t = Math.min(1, (now - start) / durationMs);
+        // easeOutCubic
+        const eased = 1 - Math.pow(1 - t, 3);
+        const next = Math.round(from + (target - from) * eased);
+        currentRef.current = next;
+        setVal(next);
 
-      if (t < 1) {
-        rafId = requestAnimationFrame(tick);
-      } else {
-        rafId = null;
-        currentRef.current = target;
-        setVal(target);
-      }
-    };
-
-    rafId = requestAnimationFrame(tick);
-    return () => {
-      cancelled = true;
-      if (rafId !== null) {
-        cancelAnimationFrame(rafId);
-        rafId = null;
-      }
-    };
-  }, [target, active, skip, durationMs]);
+        if (t >= 1) {
+          currentRef.current = target;
+          setVal(target);
+          return false;
+        }
+        return true;
+      },
+    });
+  }, [id, target, active, skip, durationMs]);
 
   return val;
 }
@@ -334,7 +326,7 @@ export const ListeningStatsSection: React.FC<ListeningStatsSectionProps> = ({ st
   ];
 
   const cardSurfaceClass = glass
-    ? 'rz-glass-blur border-white/65 bg-white/60 backdrop-blur-md dark:border-white/[0.13] dark:bg-white/[0.055]'
+    ? 'border-white/55 bg-white/72 dark:border-white/[0.13] dark:bg-white/[0.06]'
     : 'border-black/[0.075] bg-gradient-to-b from-white to-[#F7F7FA] dark:border-white/[0.09] dark:from-white/[0.055] dark:to-white/[0.022]';
 
   const cardElevationShadow = dark
@@ -462,7 +454,7 @@ export const ListeningStatsSection: React.FC<ListeningStatsSectionProps> = ({ st
                               <div
                                 id={playRuleTooltipId}
                                 role="tooltip"
-                                className="rz-glass-blur w-56 rounded-xl border border-black/[0.09] bg-white/95 px-3 py-2.5 text-[11.5px] font-medium leading-relaxed text-[#111111] shadow-[0_14px_30px_-10px_rgba(0,0,0,0.22)] backdrop-blur-md dark:border-white/[0.14] dark:bg-[#1C1C22]/95 dark:text-[#F5F5F7] dark:shadow-[0_16px_34px_-10px_rgba(0,0,0,0.7)]"
+                                className="w-56 rounded-xl border border-black/[0.09] bg-white/95 px-3 py-2.5 text-[11.5px] font-medium leading-relaxed text-[#111111] shadow-[0_14px_30px_-10px_rgba(0,0,0,0.22)] dark:border-white/[0.14] dark:bg-[#1C1C22]/95 dark:text-[#F5F5F7] dark:shadow-[0_16px_34px_-10px_rgba(0,0,0,0.7)]"
                               >
                                 A play is counted once you&apos;ve listened to at least 50% of a track.
                               </div>

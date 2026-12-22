@@ -1,4 +1,5 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useId, useRef } from 'react';
+import { animationScheduler } from '../lib/animationScheduler.js';
 import { useUiStore } from '../store/useUiStore.js';
 
 /**
@@ -25,89 +26,77 @@ export function computeNextScrollStep(
 }
 
 /**
- * Damped inertial requestAnimationFrame horizontal scroll for desktop mousewheels
- * over horizontal carousels, while passing through native precision trackpad gestures
- * untouched. Automatically cancels rAF when idle, unmounted, or in Low-Power Mode.
+ * Damped inertial horizontal scroll routed through the shared `animationScheduler`.
+ * Passes native precision trackpad gestures through untouched and stops cleanly when idle,
+ * unmounted, or in Low-Power Mode.
  */
 export function useSmoothHorizontalScroll(
   ref: React.RefObject<HTMLDivElement | null>,
 ): { glideBy: (deltaPx: number) => void } {
+  const taskId = `smooth-hscroll:${useId()}`;
   const isLowPowerMode = useUiStore((s) => s.isLowPowerMode);
   const lowPowerRef = useRef(isLowPowerMode);
   lowPowerRef.current = isLowPowerMode;
 
   const targetRef = useRef<number>(0);
   const currentRef = useRef<number>(0);
-  const rafRef = useRef<number | null>(null);
-  const lastTimeRef = useRef<number>(0);
   const activeRef = useRef<boolean>(false);
+
+  const stopAnimation = (el: HTMLDivElement | null) => {
+    animationScheduler.unregister(taskId);
+    activeRef.current = false;
+    if (el) el.style.willChange = '';
+  };
+
+  const runGlide = (el: HTMLDivElement, deltaPx: number) => {
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    if (maxScroll <= 1) return;
+
+    if (lowPowerRef.current) {
+      el.scrollLeft = Math.max(0, Math.min(maxScroll, el.scrollLeft + deltaPx));
+      return;
+    }
+
+    if (!activeRef.current) {
+      currentRef.current = el.scrollLeft;
+      targetRef.current = el.scrollLeft;
+      activeRef.current = true;
+      el.style.willChange = 'scroll-position';
+    }
+
+    targetRef.current = Math.max(0, Math.min(maxScroll, targetRef.current + deltaPx));
+    animationScheduler.register(taskId, {
+      allowInLowPower: false,
+      onFrame: (_now, dtMs) => {
+        if (!activeRef.current || lowPowerRef.current) {
+          stopAnimation(el);
+          return false;
+        }
+        const curMax = Math.max(0, el.scrollWidth - el.clientWidth);
+        targetRef.current = Math.max(0, Math.min(curMax, targetRef.current));
+        const { next, done } = computeNextScrollStep(currentRef.current, targetRef.current, dtMs);
+        currentRef.current = next;
+        el.scrollLeft = next;
+        if (done) {
+          activeRef.current = false;
+          el.style.willChange = '';
+          return false;
+        }
+        return true;
+      },
+    });
+  };
 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-
-    const stopAnimation = () => {
-      if (rafRef.current !== null) {
-        window.cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
-      }
-      activeRef.current = false;
-      el.style.willChange = '';
-    };
-
-    const tick = (now: number) => {
-      if (!activeRef.current || lowPowerRef.current) {
-        stopAnimation();
-        return;
-      }
-
-      const dtMs = lastTimeRef.current > 0 ? now - lastTimeRef.current : 16.67;
-      lastTimeRef.current = now;
-
-      const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
-      targetRef.current = Math.max(0, Math.min(maxScroll, targetRef.current));
-
-      const { next, done } = computeNextScrollStep(currentRef.current, targetRef.current, dtMs);
-      currentRef.current = next;
-      el.scrollLeft = next;
-
-      if (done) {
-        stopAnimation();
-        return;
-      }
-
-      rafRef.current = window.requestAnimationFrame(tick);
-    };
-
-    const startGlide = (deltaPx: number) => {
-      const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
-      if (maxScroll <= 1) return;
-
-      if (lowPowerRef.current) {
-        el.scrollLeft = Math.max(0, Math.min(maxScroll, el.scrollLeft + deltaPx));
-        return;
-      }
-
-      if (!activeRef.current) {
-        currentRef.current = el.scrollLeft;
-        targetRef.current = el.scrollLeft;
-        lastTimeRef.current = 0;
-        activeRef.current = true;
-        el.style.willChange = 'scroll-position';
-      }
-
-      targetRef.current = Math.max(0, Math.min(maxScroll, targetRef.current + deltaPx));
-      if (rafRef.current === null) {
-        rafRef.current = window.requestAnimationFrame(tick);
-      }
-    };
 
     const onWheel = (e: WheelEvent) => {
       if (el.scrollWidth <= el.clientWidth + 2) return;
 
       // Native precision trackpad horizontal gesture -> pass through untouched
       if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
-        stopAnimation();
+        stopAnimation(el);
         e.stopPropagation();
         return;
       }
@@ -127,75 +116,36 @@ export function useSmoothHorizontalScroll(
           } else if (e.deltaMode === 2) {
             deltaPx *= el.clientWidth * 0.85; // DOM_DELTA_PAGE
           }
-          startGlide(deltaPx * 1.15);
+          runGlide(el, deltaPx * 1.15);
         }
       }
     };
 
     const onPointerDown = () => {
-      if (activeRef.current) stopAnimation();
+      if (activeRef.current) stopAnimation(el);
     };
 
     el.addEventListener('wheel', onWheel, { passive: false });
     el.addEventListener('pointerdown', onPointerDown, { passive: true });
     return () => {
-      stopAnimation();
+      stopAnimation(el);
       el.removeEventListener('wheel', onWheel);
       el.removeEventListener('pointerdown', onPointerDown);
     };
-  }, [ref]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ref, taskId]);
 
   useEffect(() => {
-    if (isLowPowerMode && rafRef.current !== null) {
-      window.cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-      activeRef.current = false;
-      if (ref.current) ref.current.style.willChange = '';
+    if (isLowPowerMode && activeRef.current) {
+      stopAnimation(ref.current);
     }
-  }, [isLowPowerMode, ref]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isLowPowerMode, ref, taskId]);
 
   const glideBy = (deltaPx: number) => {
     const el = ref.current;
     if (!el) return;
-    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
-    if (maxScroll <= 1) return;
-
-    if (lowPowerRef.current) {
-      el.scrollLeft = Math.max(0, Math.min(maxScroll, el.scrollLeft + deltaPx));
-      return;
-    }
-
-    if (!activeRef.current) {
-      currentRef.current = el.scrollLeft;
-      targetRef.current = el.scrollLeft;
-      lastTimeRef.current = 0;
-      activeRef.current = true;
-      el.style.willChange = 'scroll-position';
-    }
-    targetRef.current = Math.max(0, Math.min(maxScroll, targetRef.current + deltaPx));
-    if (rafRef.current === null) {
-      const step = (now: number) => {
-        if (!activeRef.current || lowPowerRef.current) {
-          rafRef.current = null;
-          activeRef.current = false;
-          el.style.willChange = '';
-          return;
-        }
-        const dtMs = lastTimeRef.current > 0 ? now - lastTimeRef.current : 16.67;
-        lastTimeRef.current = now;
-        const { next, done } = computeNextScrollStep(currentRef.current, targetRef.current, dtMs);
-        currentRef.current = next;
-        el.scrollLeft = next;
-        if (done) {
-          rafRef.current = null;
-          activeRef.current = false;
-          el.style.willChange = '';
-          return;
-        }
-        rafRef.current = window.requestAnimationFrame(step);
-      };
-      rafRef.current = window.requestAnimationFrame(step);
-    }
+    runGlide(el, deltaPx);
   };
 
   return { glideBy };

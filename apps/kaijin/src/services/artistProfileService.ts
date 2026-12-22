@@ -1,5 +1,6 @@
 import {
   ArtistProfileSchema,
+  DEFAULT_PROFILE_ID,
   getEquivalentTrackIds,
   isSameTrackId,
   sanitizeArtistName,
@@ -92,6 +93,7 @@ export class ArtistProfileService {
     private readonly dbClient: DbClient,
     private readonly localMusicService: LocalMusicService,
     fetchRemoteOrSource?: FetchArtistDataFn | AudioSourceService,
+    private readonly getActiveProfileId: () => string = () => DEFAULT_PROFILE_ID,
   ) {
     if (typeof fetchRemoteOrSource === 'function') {
       this.fetchRemote = fetchRemoteOrSource;
@@ -104,14 +106,15 @@ export class ArtistProfileService {
   }
 
   private getUserPlayCountsByTrack(): Map<string, number> {
+    const pid = this.getActiveProfileId();
     const rows = this.dbClient.sqlite
-      .prepare<[], { track_identifier: string; plays: number }>(`
+      .prepare<[string], { track_identifier: string; plays: number }>(`
         SELECT track_identifier, COUNT(*) AS plays
         FROM listening_history
-        WHERE counted_play = 1
+        WHERE profile_id = ? AND counted_play = 1
         GROUP BY track_identifier
       `)
-      .all();
+      .all(pid);
     const map = new Map<string, number>();
     for (const r of rows) {
       for (const variant of getEquivalentTrackIds(r.track_identifier)) {

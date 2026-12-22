@@ -5,7 +5,7 @@ import {
 import type { KaijinConfig } from '../config.js';
 import { createLogger } from '../utils/logger.js';
 import type { DbClient } from './client.js';
-import { appSettings, eqPresets } from './schema.js';
+import { appSettings } from './schema.js';
 
 const log = createLogger('db:seed');
 
@@ -27,23 +27,18 @@ export function seedDatabase(client: DbClient, config: KaijinConfig): void {
 
     for (const presetName of BUILTIN_EQ_PRESET_NAMES) {
       const bandsJson = JSON.stringify(EQ_PRESETS[presetName]);
-      client.db
-        .insert(eqPresets)
-        .values({
-          name: presetName,
-          bandsJson,
-          isBuiltin: 1,
-          updatedAt: now,
-        })
-        .onConflictDoUpdate({
-          target: eqPresets.name,
-          set: {
-            bandsJson,
-            isBuiltin: 1,
-            updatedAt: now,
-          },
-        })
-        .run();
+      const id = `builtin:${presetName.toLowerCase()}`;
+      client.sqlite
+        .prepare(
+          `INSERT INTO eq_presets (id, profile_id, name, bands_json, is_builtin, updated_at)
+           VALUES (?, NULL, ?, ?, 1, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             name = excluded.name,
+             bands_json = excluded.bands_json,
+             is_builtin = 1,
+             updated_at = excluded.updated_at`,
+        )
+        .run(id, presetName, bandsJson, now);
     }
 
     const defaultAppSettings: Array<[string, string]> = [

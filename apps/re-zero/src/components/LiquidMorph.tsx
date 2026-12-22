@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   getLiquidMorphConfig,
@@ -12,7 +12,9 @@ import { useUiStore } from '@/store/useUiStore';
  * performance / low-power gaming mode so animations degrade cleanly to simple fades.
  */
 export function usePrefersReducedMotion(): boolean {
-  const perfOrLowPower = useUiStore((s) => s.performanceMode || s.isLowPowerMode);
+  const perfOrLowPower = useUiStore(
+    (s) => s.performanceMode || s.isLowPowerMode || Boolean(s.efficiencyState?.active),
+  );
   const [osReduced, setOsReduced] = useState<boolean>(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
     return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -64,16 +66,29 @@ export const LiquidMorphView: React.FC<LiquidMorphViewProps> = ({
   children,
 }) => {
   const cfg = useLiquidMorph({ intensity, duration });
+  const nodeRef = useRef<HTMLDivElement | null>(null);
 
   return (
     <AnimatePresence mode="wait" initial={false}>
       <motion.div
+        ref={nodeRef}
         key={morphKey}
         initial={cfg.initial}
         animate={cfg.animate}
         exit={cfg.exit}
         transition={cfg.transition}
-        className={`will-change-transform ${className}`}
+        onAnimationStart={() => {
+          const el = nodeRef.current;
+          if (!el || cfg.reduced) return;
+          el.style.willChange = 'transform, opacity, filter';
+        }}
+        onAnimationComplete={() => {
+          const el = nodeRef.current;
+          if (!el) return;
+          el.style.willChange = 'auto';
+          el.style.filter = 'none';
+        }}
+        className={className}
       >
         {children}
       </motion.div>

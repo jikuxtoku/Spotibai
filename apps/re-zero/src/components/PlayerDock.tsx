@@ -19,9 +19,11 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { animationScheduler } from '@/lib/animationScheduler';
 import { volumeToDecibels } from '@/lib/audioDsp';
 import { buildPlayerWashBackground } from '@/lib/colorExtractor';
 import { formatSourceLabel, formatTime } from '@/lib/format';
+import { localAudioEngine } from '@/lib/localAudioEngine';
 import { computeSeekFromPointer } from '@/lib/seekMath';
 import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlayerStore } from '@/store/usePlayerStore';
@@ -57,15 +59,12 @@ export const PlayerDock: React.FC = () => {
   const player = usePlayerStore((s) => s.player);
   const speedFx = usePlayerStore((s) => s.speedFx);
   const upcomingCount = usePlayerStore((s) => s.queue.upcoming.length);
-  const displayPositionMs = usePlayerStore((s) => s.displayPositionMs);
-  const isScrubbing = usePlayerStore((s) => s.isScrubbing);
   const pastelTheme = usePlayerStore((s) => s.pastelTheme);
 
   const togglePlayback = usePlayerStore((s) => s.togglePlayback);
   const skipTrack = usePlayerStore((s) => s.skipTrack);
   const previousTrack = usePlayerStore((s) => s.previousTrack);
   const seekTo = usePlayerStore((s) => s.seekTo);
-  const setScrubbing = usePlayerStore((s) => s.setScrubbing);
   const setVolume = usePlayerStore((s) => s.setVolume);
   const cycleLoop = usePlayerStore((s) => s.cycleLoop);
   const shuffleQueue = usePlayerStore((s) => s.shuffleQueue);
@@ -86,6 +85,25 @@ export const PlayerDock: React.FC = () => {
   const pushRoute = useUiStore((s) => s.pushRoute);
 
   const seekSurfaceRef = useRef<HTMLDivElement | null>(null);
+  const washFillRef = useRef<HTMLDivElement | null>(null);
+  const playheadWrapRef = useRef<HTMLDivElement | null>(null);
+  const ghostRef = useRef<HTMLDivElement | null>(null);
+  const tooltipRef = useRef<HTMLDivElement | null>(null);
+  const tooltipTimeRef = useRef<HTMLSpanElement | null>(null);
+  const tooltipDurRef = useRef<HTMLSpanElement | null>(null);
+  const timeReadoutRef = useRef<HTMLSpanElement | null>(null);
+  const externalProgressRef = useRef<number>(0);
+  const seekBoundsRef = useRef<{ left: number; width: number } | null>(null);
+  const pendingPointerXRef = useRef<number>(0);
+  const dragTimeMsRef = useRef<number>(0);
+  const seekFramePendingRef = useRef(false);
+  const lastHoverFrameAtRef = useRef(0);
+  const hoverVisibleRef = useRef(false);
+  const lastHoverXPxRef = useRef(-1);
+  const lastTooltipTimeRef = useRef('');
+  const lastTooltipDurRef = useRef('');
+  const lastReadoutTextRef = useRef('');
+
   const popoversRef = useRef<HTMLDivElement | null>(null);
   const volumeControlRef = useRef<HTMLDivElement | null>(null);
   const volumeTrackRef = useRef<HTMLDivElement | null>(null);
@@ -96,17 +114,23 @@ export const PlayerDock: React.FC = () => {
   const volumeDraggingRef = useRef(false);
   const volumePointerIdRef = useRef<number | null>(null);
 
-  const [hoverInfo, setHoverInfo] = useState<{ xPx: number; timeMs: number } | null>(null);
   const [heartBurstKey, setHeartBurstKey] = useState(0);
   const [isDraggingVolume, setIsDraggingVolume] = useState(false);
-  const [seekSnapInstant, setSeekSnapInstant] = useState(false);
+  const [showBufferingSpinner, setShowBufferingSpinner] = useState(false);
   const seekSnapTimerRef = useRef<number | null>(null);
+  const bufferingSpinnerTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
+      seekFramePendingRef.current = false;
+      animationScheduler.unregister('player-seek-drag');
       if (seekSnapTimerRef.current !== null) {
         window.clearTimeout(seekSnapTimerRef.current);
         seekSnapTimerRef.current = null;
+      }
+      if (bufferingSpinnerTimerRef.current !== null) {
+        window.clearTimeout(bufferingSpinnerTimerRef.current);
+        bufferingSpinnerTimerRef.current = null;
       }
     };
   }, []);
@@ -127,6 +151,22 @@ export const PlayerDock: React.FC = () => {
     track && (favoriteIds[track.identifier] || player.isFavorited),
   );
 
+  // Delay buffering spinner by 200ms so fast buffered seeks never flash
+  useEffect(() => {
+    if (bufferingSpinnerTimerRef.current !== null) {
+      window.clearTimeout(bufferingSpinnerTimerRef.current);
+      bufferingSpinnerTimerRef.current = null;
+    }
+    if (!isBuffering) {
+      setShowBufferingSpinner(false);
+      return;
+    }
+    bufferingSpinnerTimerRef.current = window.setTimeout(() => {
+      bufferingSpinnerTimerRef.current = null;
+      setShowBufferingSpinner(true);
+    }, 200);
+  }, [isBuffering]);
+
   const hasCustomAudio =
     player.filters.activePresets.length > 0 ||
     (player.filters.eqPreset && player.filters.eqPreset.toLowerCase() !== 'flat') ||
@@ -134,18 +174,144 @@ export const PlayerDock: React.FC = () => {
     Math.abs(speedFx.pitchSemitones) > 0.05 ||
     speedFx.reverbEnabled;
 
-  const progressRatio =
-    durationMs > 0 ? Math.max(0, Math.min(1, displayPositionMs / durationMs)) : 0;
+  const initialPosMs = usePlayerStore.getState().displayPositionMs;
+  const initialRatio =
+    durationMs > 0 ? Math.max(0, Math.min(1, initialPosMs / durationMs)) : 0;
+  externalProgressRef.current = track?.isStream ? 1 : initialRatio;
 
   const cleanTitle = track ? sanitizeTrackTitle(track.title, track.author) : '';
   const cleanArtist = track ? sanitizeArtistName(track.author) : '';
 
-  const computeFromClientX = (clientX: number): { ratio: number; xPx: number; timeMs: number } | null => {
+  const applyVisualProgress = (posMs: number, durMs: number, _instant = false) => {
+    const safeDur = durMs > 0 ? durMs : durationMs;
+    const isLive = Boolean(track?.isStream);
+    const ratio = isLive ? 1 : safeDur > 0 ? Math.max(0, Math.min(1, posMs / safeDur)) : 0;
+    externalProgressRef.current = ratio;
+    const wash = washFillRef.current;
+    if (wash) {
+      wash.style.transform = `scaleX(${ratio})`;
+    }
+    const ph = playheadWrapRef.current;
+    if (ph) {
+      ph.style.transform = `translate3d(${ratio * 100}%, 0, 0)`;
+      ph.style.opacity = !isLive && ratio > 0.002 && ratio < 0.998 ? '1' : '0';
+    }
+    const readout = timeReadoutRef.current;
+    if (readout && !isLive && !isBuffering) {
+      const nextReadout = `${formatTime(posMs)} / ${formatTime(safeDur)}`;
+      if (nextReadout !== lastReadoutTextRef.current) {
+        lastReadoutTextRef.current = nextReadout;
+        readout.textContent = nextReadout;
+      }
+    }
+  };
+
+  const hideHoverRefs = () => {
+    if (!draggingRef.current) {
+      seekFramePendingRef.current = false;
+      animationScheduler.unregister('player-seek-drag');
+    }
+    if (!hoverVisibleRef.current) return;
+    hoverVisibleRef.current = false;
+    lastHoverXPxRef.current = -1;
+    if (ghostRef.current) {
+      ghostRef.current.style.opacity = '0';
+      ghostRef.current.style.willChange = 'auto';
+    }
+    if (tooltipRef.current) {
+      tooltipRef.current.style.opacity = '0';
+      tooltipRef.current.style.willChange = 'auto';
+    }
+  };
+
+  const applyHoverRefs = (xPx: number, timeMs: number, barWidth: number) => {
+    const rx = Math.round(xPx);
+    const clampedX = Math.round(Math.max(46, Math.min(Math.max(46, barWidth - 46), xPx)));
+    if (hoverVisibleRef.current && rx === lastHoverXPxRef.current) return;
+
+    const ghost = ghostRef.current;
+    const tip = tooltipRef.current;
+    if (!hoverVisibleRef.current) {
+      hoverVisibleRef.current = true;
+      if (ghost) {
+        ghost.style.willChange = 'transform, opacity';
+        ghost.style.opacity = '1';
+      }
+      if (tip) {
+        tip.style.willChange = 'transform, opacity';
+        tip.style.opacity = '1';
+      }
+    }
+    lastHoverXPxRef.current = rx;
+
+    if (ghost) {
+      ghost.style.transform = `translate3d(${rx}px, 0, 0)`;
+    }
+    if (tip) {
+      tip.style.transform = `translate3d(${clampedX}px, 0, 0) translateX(-50%)`;
+    }
+    if (tooltipTimeRef.current) {
+      const nextTimeText = formatTime(timeMs);
+      if (nextTimeText !== lastTooltipTimeRef.current) {
+        lastTooltipTimeRef.current = nextTimeText;
+        tooltipTimeRef.current.textContent = nextTimeText;
+      }
+    }
+    if (tooltipDurRef.current) {
+      const nextDurText = `/ ${formatTime(durationMs)}`;
+      if (nextDurText !== lastTooltipDurRef.current) {
+        lastTooltipDurRef.current = nextDurText;
+        tooltipDurRef.current.textContent = nextDurText;
+      }
+    }
+  };
+
+  // Measure dock bounds once on resize/pointerenter rather than every pointermove pixel
+  useEffect(() => {
     const el = seekSurfaceRef.current;
-    if (!el || !canSeek) return null;
+    if (!el) return;
+    const ro = new ResizeObserver(() => {
+      seekBoundsRef.current = null;
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Drive progress wash, playhead & time readout directly via LocalAudioEngine refs (0 React re-renders!)
+  useEffect(() => {
+    lastTooltipTimeRef.current = '';
+    lastTooltipDurRef.current = '';
+    lastReadoutTextRef.current = '';
+    const livePos = track ? localAudioEngine.getPositionMs() : 0;
+    const liveDur = (track ? localAudioEngine.getDurationMs() : 0) || durationMs;
+    applyVisualProgress(livePos > 0 ? livePos : usePlayerStore.getState().displayPositionMs, liveDur, true);
+
+    return localAudioEngine.subscribePosition((posMs, durMs) => {
+      if (draggingRef.current) return;
+      applyVisualProgress(posMs, durMs || durationMs, false);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [track?.identifier, track?.isStream, durationMs, isBuffering]);
+
+  const readBoundsOnce = () => {
+    if (seekBoundsRef.current && seekBoundsRef.current.width > 0) {
+      return seekBoundsRef.current;
+    }
+    const el = seekSurfaceRef.current;
+    if (!el) return null;
     const rect = el.getBoundingClientRect();
     if (rect.width <= 0) return null;
-    return computeSeekFromPointer(clientX, rect.left, rect.width, durationMs);
+    const bounds = { left: rect.left, width: rect.width };
+    seekBoundsRef.current = bounds;
+    return bounds;
+  };
+
+  const computeFromClientX = (clientX: number): { ratio: number; xPx: number; timeMs: number; width: number } | null => {
+    if (!canSeek) return null;
+    const bounds = readBoundsOnce();
+    if (!bounds) return null;
+    const res = computeSeekFromPointer(clientX, bounds.left, bounds.width, durationMs);
+    return { ...res, width: bounds.width };
   };
 
   useEffect(() => {
@@ -187,34 +353,68 @@ export const PlayerDock: React.FC = () => {
     };
   }, [setVolume]);
 
+  const scheduleSeekVisualFrame = () => {
+    if (seekFramePendingRef.current) return;
+    seekFramePendingRef.current = true;
+    animationScheduler.register('player-seek-drag', {
+      maxFps: draggingRef.current ? 0 : 60,
+      allowInLowPower: true,
+      onFrame: (now) => {
+        if (!draggingRef.current && lastHoverFrameAtRef.current > 0 && now - lastHoverFrameAtRef.current < 15.5) {
+          return true;
+        }
+        lastHoverFrameAtRef.current = now;
+        seekFramePendingRef.current = false;
+        const computed = computeFromClientX(pendingPointerXRef.current);
+        if (!computed) return false;
+        applyHoverRefs(computed.xPx, computed.timeMs, computed.width);
+        if (draggingRef.current) {
+          dragTimeMsRef.current = computed.timeMs;
+          applyVisualProgress(computed.timeMs, durationMs, true);
+        }
+        return false;
+      },
+    });
+  };
+
+  const handleSeekPointerEnter = () => {
+    seekBoundsRef.current = null;
+    readBoundsOnce();
+  };
+
   const handleSeekPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || !canSeek) return;
+    seekBoundsRef.current = null;
     const computed = computeFromClientX(e.clientX);
     if (!computed) return;
     draggingRef.current = true;
     activePointerIdRef.current = e.pointerId;
+    pendingPointerXRef.current = e.clientX;
+    dragTimeMsRef.current = computed.timeMs;
+    if (washFillRef.current) washFillRef.current.style.willChange = 'transform';
+    if (playheadWrapRef.current) playheadWrapRef.current.style.willChange = 'transform';
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
       // Ignore if pointer capture is unavailable
     }
-    setScrubbing(true, computed.timeMs);
-    setHoverInfo({ xPx: computed.xPx, timeMs: computed.timeMs });
+    applyVisualProgress(computed.timeMs, durationMs, true);
+    applyHoverRefs(computed.xPx, computed.timeMs, computed.width);
   };
 
   const handleSeekPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!canSeek) return;
-    const computed = computeFromClientX(e.clientX);
-    if (!computed) return;
-    if (draggingRef.current) {
-      setScrubbing(true, computed.timeMs);
-    }
-    setHoverInfo({ xPx: computed.xPx, timeMs: computed.timeMs });
+    pendingPointerXRef.current = e.clientX;
+    scheduleSeekVisualFrame();
   };
 
   const finishSeekDrag = (e: React.PointerEvent<HTMLDivElement>, commit: boolean) => {
     if (!draggingRef.current) return;
     draggingRef.current = false;
+    seekFramePendingRef.current = false;
+    animationScheduler.unregister('player-seek-drag');
+    if (washFillRef.current) washFillRef.current.style.willChange = 'auto';
+    if (playheadWrapRef.current) playheadWrapRef.current.style.willChange = 'auto';
     if (activePointerIdRef.current !== null) {
       try {
         if (e.currentTarget.hasPointerCapture(activePointerIdRef.current)) {
@@ -227,23 +427,20 @@ export const PlayerDock: React.FC = () => {
     }
     if (commit) {
       const computed = computeFromClientX(e.clientX);
-      if (computed) {
-        setSeekSnapInstant(true);
-        if (seekSnapTimerRef.current !== null) {
-          window.clearTimeout(seekSnapTimerRef.current);
-        }
-        seekSnapTimerRef.current = window.setTimeout(() => {
-          seekSnapTimerRef.current = null;
-          setSeekSnapInstant(false);
-        }, 160);
-        void seekTo(computed.timeMs);
-      } else {
-        setScrubbing(false);
+      const finalMs = computed ? computed.timeMs : dragTimeMsRef.current;
+      applyVisualProgress(finalMs, durationMs, true);
+      if (seekSnapTimerRef.current !== null) {
+        window.clearTimeout(seekSnapTimerRef.current);
       }
+      seekSnapTimerRef.current = window.setTimeout(() => {
+        seekSnapTimerRef.current = null;
+      }, 160);
+      // Fire EXACTLY ONE real audio seek on pointer release
+      void seekTo(finalMs);
     } else {
-      setScrubbing(false);
+      applyVisualProgress(localAudioEngine.getPositionMs(), durationMs, true);
     }
-    setHoverInfo(null);
+    hideHoverRefs();
   };
 
   const handleSeekPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -256,7 +453,7 @@ export const PlayerDock: React.FC = () => {
 
   const handleSeekPointerLeave = () => {
     if (!draggingRef.current) {
-      setHoverInfo(null);
+      hideHoverRefs();
     }
   };
 
@@ -298,7 +495,7 @@ export const PlayerDock: React.FC = () => {
     e.stopPropagation();
     if (e.button !== 0) return;
     e.preventDefault();
-    if (hoverInfo) setHoverInfo(null);
+    hideHoverRefs();
     volumeDraggingRef.current = true;
     volumePointerIdRef.current = e.pointerId;
     setIsDraggingVolume(true);
@@ -379,36 +576,31 @@ export const PlayerDock: React.FC = () => {
       {/* Main floating rounded dock: FULL-WIDTH clickable & draggable seek surface */}
       <div
         ref={seekSurfaceRef}
+        onPointerEnter={handleSeekPointerEnter}
         onPointerDown={handleSeekPointerDown}
         onPointerMove={handleSeekPointerMove}
         onPointerUp={handleSeekPointerUp}
         onPointerCancel={handleSeekPointerCancel}
         onPointerLeave={handleSeekPointerLeave}
-        className={`rz-panel relative flex h-[84px] items-center justify-between gap-4 rounded-[22px] px-4 select-none ${
+        className={`rz-dock-surface relative flex h-[84px] items-center justify-between gap-4 rounded-[22px] px-4 select-none ${
           canSeek ? 'cursor-ew-resize' : 'cursor-default'
         }`}
       >
-        {/* Floating Timestamp Preview Tooltip above the full-width dock */}
-        <AnimatePresence>
-          {hoverInfo && canSeek && (
-            <motion.div
-              initial={{ opacity: 0, y: 4, scale: 0.94 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 4, scale: 0.94 }}
-              transition={{ duration: 0.12 }}
-              className="pointer-events-none absolute -top-9 z-40 -translate-x-1/2 rounded-full bg-[#111111] px-2.5 py-1 text-[11px] font-semibold tabular-nums text-white shadow-md dark:bg-[#F5F5F7] dark:text-[#111111]"
-              style={{
-                left: `${Math.max(
-                  46,
-                  Math.min((seekSurfaceRef.current?.clientWidth ?? 820) - 46, hoverInfo.xPx),
-                )}px`,
-              }}
-            >
-              {formatTime(hoverInfo.timeMs)}
-              <span className="ml-1 opacity-55">/ {formatTime(durationMs)}</span>
-            </motion.div>
-          )}
-        </AnimatePresence>
+        {/* Ref-driven Floating Timestamp Preview Tooltip (GPU transform only, 0 layouts/s on hover/drag) */}
+        <div
+          ref={tooltipRef}
+          style={{
+            opacity: 0,
+            transform: 'translate3d(46px, 0, 0) translateX(-50%)',
+            contain: 'layout style',
+          }}
+          className="pointer-events-none absolute left-0 -top-9 z-40 rounded-full bg-[#111111] px-2.5 py-1 text-[11px] font-semibold tabular-nums text-white shadow-md transition-opacity duration-100 dark:bg-[#F5F5F7] dark:text-[#111111]"
+        >
+          <span ref={tooltipTimeRef}>0:00</span>
+          <span ref={tooltipDurRef} className="ml-1 opacity-55">
+            / {formatTime(durationMs)}
+          </span>
+        </div>
 
         {/* Full-Width Clipped GPU-Composited Translucent Progress Wash & Playhead */}
         <div
@@ -418,53 +610,48 @@ export const PlayerDock: React.FC = () => {
           {track && (
             <>
               <div
-                className={`absolute inset-0 w-full origin-left will-change-transform motion-reduce:transition-none ${
-                  isScrubbing || seekSnapInstant ? 'transition-none' : 'transition-transform duration-200 ease-linear'
-                }`}
+                ref={washFillRef}
+                className="absolute inset-0 w-full origin-left"
                 style={{
-                  transform: `scaleX(${track.isStream ? 1 : progressRatio})`,
+                  transform: `scaleX(${track.isStream ? 1 : initialRatio})`,
                   backgroundImage: washBackground,
                 }}
               />
               <ProgressWaterWave
-                progress={track.isStream ? 1 : progressRatio}
+                progress={track.isStream ? 1 : initialRatio}
+                externalProgressRef={externalProgressRef}
                 isPlaying={isPlaying}
                 accentRgb={waveAccentRgb}
                 dark={dark}
               />
-              {!track.isStream && progressRatio > 0.002 && progressRatio < 0.998 && (
+              <div
+                ref={playheadWrapRef}
+                className="absolute inset-0"
+                style={{
+                  transform: `translate3d(${initialRatio * 100}%, 0, 0)`,
+                  opacity: !track.isStream && initialRatio > 0.002 && initialRatio < 0.998 ? 1 : 0,
+                }}
+              >
                 <div
-                  className={`absolute inset-0 will-change-transform motion-reduce:transition-none ${
-                    isScrubbing || seekSnapInstant ? 'transition-none' : 'transition-transform duration-200 ease-linear'
-                  }`}
+                  className="h-full w-[2px] -ml-[1px]"
                   style={{
-                    transform: `translate3d(${progressRatio * 100}%, 0, 0)`,
+                    backgroundColor: edgeColor,
+                    boxShadow: edgeGlow,
                   }}
-                >
-                  <div
-                    className="h-full w-[2px] -ml-[1px]"
-                    style={{
-                      backgroundColor: edgeColor,
-                      boxShadow: edgeGlow,
-                    }}
-                  />
-                </div>
-              )}
+                />
+              </div>
             </>
           )}
 
-          {/* Buffering shimmer sweep */}
-          {isBuffering && <div className="rz-buffer-sweep" />}
+          {/* Buffering shimmer sweep (delayed 200ms so fast seeks never flash) */}
+          {showBufferingSpinner && <div className="rz-buffer-sweep" />}
 
           {/* Subtle 1.5px hover ghost playhead */}
-          {hoverInfo && canSeek && (
-            <div
-              className="absolute inset-y-0 left-0 w-[1.5px] will-change-transform bg-black/25 dark:bg-white/30"
-              style={{
-                transform: `translate3d(${hoverInfo.xPx}px, 0, 0)`,
-              }}
-            />
-          )}
+          <div
+            ref={ghostRef}
+            style={{ opacity: 0, transform: 'translate3d(0px, 0, 0)', contain: 'layout style' }}
+            className="absolute inset-y-0 left-0 w-[1.5px] bg-black/25 dark:bg-white/30"
+          />
         </div>
 
         {/* LEFT CLUSTER: Track Art + Sanitized Title/Artist (pointer-events-none) + Favorite Heart */}
@@ -505,12 +692,12 @@ export const PlayerDock: React.FC = () => {
                   className="h-full w-full"
                   iconSize={22}
                 />
-                {isBuffering && (
+                {showBufferingSpinner && (
                   <span className="absolute inset-0 flex items-center justify-center bg-black/40 text-white">
                     <Loader2 size={20} className="animate-spin" />
                   </span>
                 )}
-                {track && !isBuffering && (
+                {track && !showBufferingSpinner && (
                   <span className="absolute inset-0 flex items-center justify-center bg-black/35 text-white opacity-0 transition-opacity group-hover:opacity-100">
                     <Maximize2 size={16} />
                   </span>
@@ -527,7 +714,7 @@ export const PlayerDock: React.FC = () => {
                       {cleanTitle}
                     </p>
                     <div className="mt-0.5 flex items-center gap-1.5 text-[12px] text-[#6E6E73] dark:text-[#98989F]">
-                      {isBuffering && (
+                      {showBufferingSpinner && (
                         <span className="flex shrink-0 items-center gap-1 rounded-full bg-black/[0.06] px-2 py-[1px] text-[10.5px] font-semibold text-[#111111] dark:bg-white/[0.1] dark:text-[#F5F5F7]">
                           Buffering
                           <span className="flex items-end gap-[2px] pb-[1px]">
@@ -618,7 +805,7 @@ export const PlayerDock: React.FC = () => {
           onPointerDown={stopPointerDown}
           onPointerMove={(e) => {
             e.stopPropagation();
-            if (hoverInfo) setHoverInfo(null);
+            hideHoverRefs();
           }}
           onClick={(e) => e.stopPropagation()}
           className="pointer-events-auto relative z-10 flex shrink-0 items-center gap-2.5 cursor-default"
@@ -645,7 +832,7 @@ export const PlayerDock: React.FC = () => {
             aria-label={isBuffering ? 'Buffering' : isPlaying ? 'Pause' : 'Play'}
             className="flex h-11 w-11 items-center justify-center rounded-full bg-[#111111] text-white shadow-sm disabled:opacity-35 dark:bg-[#F5F5F7] dark:text-[#111111]"
           >
-            {isBuffering ? (
+            {showBufferingSpinner ? (
               <Loader2 size={18} className="animate-spin" />
             ) : isPlaying ? (
               <Pause size={18} fill="currentColor" />
@@ -673,12 +860,15 @@ export const PlayerDock: React.FC = () => {
           className="pointer-events-none relative z-10 flex flex-1 items-center justify-end gap-2"
         >
           {track && (
-            <span className="pointer-events-none hidden xl:inline-block text-[11px] font-medium tabular-nums text-[#6E6E73] dark:text-[#98989F] mr-1">
-              {isBuffering
+            <span
+              ref={timeReadoutRef}
+              className="pointer-events-none hidden xl:inline-block text-[11px] font-medium tabular-nums text-[#6E6E73] dark:text-[#98989F] mr-1"
+            >
+              {showBufferingSpinner
                 ? 'Buffering…'
                 : track.isStream
                   ? 'LIVE'
-                  : `${formatTime(displayPositionMs)} / ${formatTime(durationMs)}`}
+                  : `${formatTime(initialPosMs)} / ${formatTime(durationMs)}`}
             </span>
           )}
 
@@ -686,7 +876,7 @@ export const PlayerDock: React.FC = () => {
             onPointerDown={stopPointerDown}
             onPointerMove={(e) => {
               e.stopPropagation();
-              if (hoverInfo) setHoverInfo(null);
+              hideHoverRefs();
             }}
             onClick={(e) => e.stopPropagation()}
             className="pointer-events-auto relative flex cursor-default items-center gap-0.5 rounded-full bg-black/[0.045] p-1 dark:bg-white/[0.08]"
@@ -837,8 +1027,8 @@ export const PlayerDock: React.FC = () => {
                     {/* Track rail + GPU-composited active fill */}
                     <div className="pointer-events-none absolute inset-x-0 h-[4px] overflow-hidden rounded-full bg-black/[0.14] transition-colors duration-150 group-hover/volslider:bg-black/[0.19] dark:bg-white/[0.18] dark:group-hover/volslider:bg-white/[0.25]">
                       <div
-                        className={`h-full w-full origin-left rounded-full will-change-transform motion-reduce:transition-none ${
-                          isDraggingVolume ? 'transition-none' : 'transition-transform duration-100 ease-out'
+                        className={`h-full w-full origin-left rounded-full motion-reduce:transition-none ${
+                          isDraggingVolume ? 'will-change-transform transition-none' : 'transition-transform duration-100 ease-out'
                         } ${
                           isVolumeBoosted
                             ? 'bg-amber-500'
@@ -864,8 +1054,8 @@ export const PlayerDock: React.FC = () => {
                     {/* Subtle thumb: revealed ONLY on direct slider hover, focus-visible, or active drag */}
                     <div
                       aria-hidden="true"
-                      className={`pointer-events-none absolute inset-0 flex items-center will-change-transform motion-reduce:transition-none ${
-                        isDraggingVolume ? 'transition-none' : 'transition-transform duration-100 ease-out'
+                      className={`pointer-events-none absolute inset-0 flex items-center motion-reduce:transition-none ${
+                        isDraggingVolume ? 'will-change-transform transition-none' : 'transition-transform duration-100 ease-out'
                       }`}
                       style={{ transform: `translate3d(${volumeRatio * 100}%, 0, 0)` }}
                     >

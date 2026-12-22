@@ -261,7 +261,7 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({ standalone = false }) =>
         {track && (
           <div className="pointer-events-none absolute inset-x-5 bottom-[5px] h-[3px] overflow-hidden rounded-full bg-black/[0.08] dark:bg-white/[0.11]">
             <div
-              className="h-full w-full origin-left rounded-full will-change-transform transition-transform duration-200 ease-linear"
+              className="h-full w-full origin-left rounded-full transition-transform duration-200 ease-linear"
               style={{
                 transform: `scaleX(${track.isStream ? 1 : progressRatio})`,
                 background: dark ? accentDarkEdge : accentLightEdge,
@@ -364,7 +364,7 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({ standalone = false }) =>
           <div className="relative flex flex-1 items-center">
             <div className="pointer-events-none absolute inset-x-0 h-1.5 overflow-hidden rounded-full bg-black/[0.12] dark:bg-white/[0.18]">
               <div
-                className={`h-full w-full origin-left rounded-full will-change-transform ${
+                className={`h-full w-full origin-left rounded-full ${
                   isVolumeBoosted
                     ? 'bg-amber-500'
                     : 'bg-[#111111] dark:bg-[#F5F5F7]'

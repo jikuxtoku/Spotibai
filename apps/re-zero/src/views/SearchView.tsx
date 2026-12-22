@@ -28,6 +28,7 @@ import { ArtworkImage } from '@/components/ArtworkImage';
 import { getSourceBadgeClass, SourceBrandMark, SpotifyMark } from '@/components/BrandIcons';
 import { LiquidMorphPill } from '@/components/LiquidMorph';
 import { TrackRow } from '@/components/TrackRow';
+import { VirtualTrackList } from '@/components/VirtualTrackList';
 import { apiClient } from '@/lib/apiClient';
 import { formatFileSize, formatTime } from '@/lib/format';
 import { useConnectionStore } from '@/store/useConnectionStore';
@@ -48,6 +49,10 @@ const SOURCE_CHIPS: Array<{ id: SearchTabSource; label: string }> = [
 const CLIENT_CACHE_TTL_MS = 20 * 60 * 1000;
 const CLIENT_CACHE_MAX = 100;
 const clientSearchCache = new Map<string, { result: SearchResult; expiresAt: number }>();
+
+export function clearClientSearchCache(): void {
+  clientSearchCache.clear();
+}
 
 function getClientCachedSearch(key: string): SearchResult | null {
   const entry = clientSearchCache.get(key);
@@ -282,6 +287,9 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
     setError(null);
     setImportedUrl(null);
     setResult((prev) => (prev && prev.source === effectiveSource ? prev : null));
+    if (!urlMode && targetQuery.trim().length >= 2) {
+      void apiClient.recordSearchHistory(targetQuery.trim(), targetSource).catch(() => undefined);
+    }
 
     // Progressive multi-source fan-out for "All" mode: YT Music renders immediately,
     // while SoundCloud & configured Spotify merge in progressively without blocking.
@@ -674,6 +682,7 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
                       <button
                         type="button"
                         onClick={() => handlePlayLocal(file, 'now')}
+                        aria-label={`Play ${file.title} now`}
                         className="relative h-11 w-11 shrink-0 overflow-hidden rounded-xl"
                       >
                         <ArtworkImage
@@ -924,12 +933,13 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
                   <div className="px-2.5 text-[12px] font-semibold text-[#55555B] dark:text-[#A1A1AA]">
                     From Your Library
                   </div>
-                  <div className="flex flex-col gap-0.5">
-                    {instantLibraryMatches.map((track, idx) => (
-                      <div
-                        key={`instant-${track.identifier}-${idx}`}
-                        onMouseEnter={() => prefetchTrack(track)}
-                      >
+                  <VirtualTrackList
+                    items={instantLibraryMatches}
+                    itemHeight={62}
+                    overscan={8}
+                    getKey={(track, idx) => `instant-${track.identifier}-${idx}`}
+                    renderItem={(track, idx) => (
+                      <div onMouseEnter={() => prefetchTrack(track)}>
                         <TrackRow
                           track={track}
                           index={idx}
@@ -937,8 +947,8 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
                           onPlayNow={() => void playTrack(track, 'now')}
                         />
                       </div>
-                    ))}
-                  </div>
+                    )}
+                  />
                 </div>
               )}
 
@@ -958,12 +968,13 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
                       </span>
                     </div>
                   )}
-                  <div className="flex flex-col gap-0.5">
-                    {dedupedRemoteTracks.map((track, idx) => (
-                      <div
-                        key={`remote-${track.identifier}-${idx}`}
-                        onMouseEnter={() => prefetchTrack(track)}
-                      >
+                  <VirtualTrackList
+                    items={dedupedRemoteTracks}
+                    itemHeight={62}
+                    overscan={8}
+                    getKey={(track, idx) => `remote-${track.identifier}-${idx}`}
+                    renderItem={(track, idx) => (
+                      <div onMouseEnter={() => prefetchTrack(track)}>
                         <TrackRow
                           track={track}
                           index={idx}
@@ -971,8 +982,8 @@ export const SearchView: React.FC<SearchViewProps> = ({ initialQuery = '' }) => 
                           onPlayNow={() => void playTrack(track, 'now')}
                         />
                       </div>
-                    ))}
-                  </div>
+                    )}
+                  />
                 </div>
               )}
             </div>

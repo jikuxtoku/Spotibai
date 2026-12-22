@@ -37,6 +37,7 @@ import likedCoverImg from '@/assets/liked-cover.png';
 import { ArtworkImage } from '@/components/ArtworkImage';
 import { SolidDatabaseIcon } from '@/components/SolidIcons';
 import { TrackRow } from '@/components/TrackRow';
+import { VirtualTrackList } from '@/components/VirtualTrackList';
 import { formatDurationSummary, formatFileSize } from '@/lib/format';
 import { useConnectionStore } from '@/store/useConnectionStore';
 import { useLibraryStore } from '@/store/useLibraryStore';
@@ -535,17 +536,21 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   </p>
                 </div>
               ) : (
-                <div className="flex flex-col gap-0.5 pb-6">
-                  {filteredFavorites.map((track, idx) => (
+                <VirtualTrackList
+                  items={filteredFavorites}
+                  itemHeight={62}
+                  overscan={8}
+                  className="flex flex-col gap-0.5 pb-6"
+                  getKey={(track) => track.identifier}
+                  renderItem={(track, idx) => (
                     <TrackRow
-                      key={track.identifier}
                       track={track}
                       index={idx}
                       isCurrent={currentTrackId === track.identifier}
                       onPlayNow={() => void playTrack(track, 'now')}
                     />
-                  ))}
-                </div>
+                  )}
+                />
               )}
             </div>
           </>
@@ -604,18 +609,22 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                   </p>
                 </div>
               ) : (
-                <div className="flex flex-col gap-0.5 pb-6">
-                  {cachedTracks.map((track, idx) => (
+                <VirtualTrackList
+                  items={cachedTracks}
+                  itemHeight={62}
+                  overscan={8}
+                  className="flex flex-col gap-0.5 pb-6"
+                  getKey={(track) => track.cacheKey}
+                  renderItem={(track, idx) => (
                     <TrackRow
-                      key={track.cacheKey}
                       track={track}
                       index={idx}
                       isCurrent={currentTrackId === track.identifier}
                       subtitleExtra={formatFileSize(track.sizeBytes)}
                       onPlayNow={() => void playTrack(track, 'now')}
                     />
-                  ))}
-                </div>
+                  )}
+                />
               )}
             </div>
           </>
@@ -808,10 +817,14 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                     items={selectedPlaylist.tracks.map((t) => t.entryId)}
                     strategy={verticalListSortingStrategy}
                   >
-                    <div className="flex flex-col gap-0.5 pb-6">
-                      {selectedPlaylist.tracks.map((track, idx) => (
+                    <VirtualTrackList
+                      items={selectedPlaylist.tracks}
+                      itemHeight={62}
+                      overscan={8}
+                      className="flex flex-col gap-0.5 pb-6"
+                      getKey={(track) => track.entryId}
+                      renderItem={(track, idx) => (
                         <SortablePlaylistTrackRow
-                          key={track.entryId}
                           track={track}
                           index={idx}
                           isCurrent={currentTrackId === track.identifier}
@@ -820,8 +833,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({
                             void removeTrackFromPlaylist(selectedPlaylist.id, track.entryId)
                           }
                         />
-                      ))}
-                    </div>
+                      )}
+                    />
                   </SortableContext>
                 </DndContext>
               )}

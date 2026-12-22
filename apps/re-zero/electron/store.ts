@@ -7,6 +7,7 @@ import type {
   CustomBackgroundConfig,
   DesktopPreferences,
   DoubleClickTrackAction,
+  EfficiencyMode,
   ExtractedPalette,
   HotkeysConfig,
   LoudnessMode,
@@ -27,6 +28,7 @@ const VALID_THEMES: ReadonlySet<ThemeMode> = new Set([
 ]);
 
 const VALID_LOUDNESS_MODES: ReadonlySet<LoudnessMode> = new Set(['quiet', 'normal', 'loud']);
+const VALID_EFFICIENCY_MODES: ReadonlySet<EfficiencyMode> = new Set(['off', 'on', 'auto']);
 
 const VALID_TEXTURES: ReadonlySet<TexturePreset> = new Set([
   'none',
@@ -150,6 +152,13 @@ function normalizeLoudnessMode(raw: unknown): LoudnessMode {
     return raw as LoudnessMode;
   }
   return 'normal';
+}
+
+function normalizeEfficiencyMode(raw: unknown, legacyPerformanceMode = false): EfficiencyMode {
+  if (typeof raw === 'string' && VALID_EFFICIENCY_MODES.has(raw as EfficiencyMode)) {
+    return raw as EfficiencyMode;
+  }
+  return legacyPerformanceMode ? 'on' : 'auto';
 }
 
 function normalizeAudioOutputDeviceId(raw: unknown, fallback = 'default'): string {
@@ -368,7 +377,7 @@ export class PreferencesStore {
       bridgeToken: resolvedToken,
       theme: normalizeTheme(stored.theme),
       windowOpacity: clampInt(stored.windowOpacity, 55, 100, 88),
-      blurIntensity: clampInt(stored.blurIntensity, 8, 32, 20),
+      blurIntensity: clampInt(stored.blurIntensity, 8, 16, 12),
       dynamicTintEnabled:
         typeof stored.dynamicTintEnabled === 'boolean' ? stored.dynamicTintEnabled : true,
       dynamicTintIntensity: clampInt(stored.dynamicTintIntensity, 0, 100, 65),
@@ -377,10 +386,18 @@ export class PreferencesStore {
       customBackground: normalizeCustomBackground(stored.customBackground, DEFAULT_CUSTOM_BACKGROUND),
       performanceMode:
         typeof stored.performanceMode === 'boolean' ? stored.performanceMode : false,
+      efficiencyMode: normalizeEfficiencyMode(
+        stored.efficiencyMode,
+        typeof stored.performanceMode === 'boolean' ? stored.performanceMode : false,
+      ),
       minimizeToTray: typeof stored.minimizeToTray === 'boolean' ? stored.minimizeToTray : false,
       startMinimized: typeof stored.startMinimized === 'boolean' ? stored.startMinimized : false,
       keepBackendRunning:
         typeof stored.keepBackendRunning === 'boolean' ? stored.keepBackendRunning : false,
+      alwaysShowProfilePicker:
+        typeof stored.alwaysShowProfilePicker === 'boolean'
+          ? stored.alwaysShowProfilePicker
+          : false,
       crossfadeEnabled:
         typeof stored.crossfadeEnabled === 'boolean' ? stored.crossfadeEnabled : false,
       crossfadeDurationSec: clampInt(stored.crossfadeDurationSec, 0, 12, 4),
@@ -433,7 +450,7 @@ export class PreferencesStore {
           : current.windowOpacity,
       blurIntensity:
         patch.blurIntensity !== undefined
-          ? clampInt(patch.blurIntensity, 8, 32, current.blurIntensity)
+          ? clampInt(patch.blurIntensity, 8, 16, current.blurIntensity)
           : current.blurIntensity,
       dynamicTintEnabled:
         typeof patch.dynamicTintEnabled === 'boolean'
@@ -461,9 +478,21 @@ export class PreferencesStore {
                 : null,
             },
       performanceMode:
-        typeof patch.performanceMode === 'boolean'
-          ? patch.performanceMode
-          : current.performanceMode,
+        patch.performanceMode !== undefined
+          ? Boolean(patch.performanceMode)
+          : patch.efficiencyMode !== undefined
+            ? normalizeEfficiencyMode(patch.efficiencyMode) === 'on'
+            : current.performanceMode,
+      efficiencyMode:
+        patch.efficiencyMode !== undefined
+          ? normalizeEfficiencyMode(patch.efficiencyMode)
+          : patch.performanceMode !== undefined
+            ? patch.performanceMode
+              ? 'on'
+              : current.efficiencyMode === 'on'
+                ? 'off'
+                : current.efficiencyMode
+            : current.efficiencyMode,
       minimizeToTray:
         typeof patch.minimizeToTray === 'boolean'
           ? patch.minimizeToTray
@@ -476,6 +505,10 @@ export class PreferencesStore {
         typeof patch.keepBackendRunning === 'boolean'
           ? patch.keepBackendRunning
           : current.keepBackendRunning,
+      alwaysShowProfilePicker:
+        typeof patch.alwaysShowProfilePicker === 'boolean'
+          ? patch.alwaysShowProfilePicker
+          : current.alwaysShowProfilePicker,
       crossfadeEnabled:
         typeof patch.crossfadeEnabled === 'boolean'
           ? patch.crossfadeEnabled
