@@ -109,6 +109,9 @@ tempfile = "3"
 wiremock = "0.6"
 
 [profile.release]
-# Phase 1 baseline: standard release (Phase 2.1 enables lto = "fat", codegen-units = 1, panic = "abort", strip = "symbols", PGO)
+# Phase 2.1 optimized release profile (fat LTO, single CGU, abort on panic, stripped symbols)
 opt-level = 3
-lto = false
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

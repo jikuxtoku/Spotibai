@@ -1,0 +1,98 @@
+{
+  "label": "phase2-cpu",
+  "timestamp": "2026-12-25T02:38:06.309Z",
+  "exePath": "C:\\Users\\JIN\\.gemini\\antigravity\\scratch\\Spotibai\\target\\release\\spotibai.exe",
+  "exeSizeMb": 19.57,
+  "enableSuspend": false,
+  "startupMs": {
+    "samples": [
+      518.7,
+      460.4,
+      460.3,
+      437.2,
+      515.3
+    ],
+    "p50": 460.4,
+    "p95": 518.7,
+    "max": 518.7,
+    "engineP50": 12
+  },
+  "ipcMetrics": {
+    "prefsGetP50Ms": 0.8,
+    "backendStatusP50Ms": 0.8
+  },
+  "cdpAudit": {
+    "rafPerSecIdle": 181,
+    "layoutCountDelta": 0,
+    "recalcStyleDelta": 0,
+    "jsHeapUsedMb": 10.65,
+    "pagesOpenAfterSplash": 1
+  },
+  "idleVisible": {
+    "durationSec": 12,
+    "cpuAvgPct": 0.25,
+    "hostPrivateWsMb": 6.11,
+    "webviewCount": 6,
+    "webviewPrivateWsMb": 120.77,
+    "totalPrivateWsMb": 126.88,
+    "totalCommitMb": 475.57,
+    "totalWorkingMb": 422.62,
+    "gpuPct": 0,
+    "gpuDedicatedMb": 275.19,
+    "gpuSharedMb": 4.33,
+    "handles": 3252,
+    "ytDlpCount": 0,
+    "roles": [
+      {
+        "pid": 10504,
+        "role": "rust-host",
+        "privateWsMb": 6.11,
+        "commitMb": 8.37,
+        "workingSetMb": 39.26
+      },
+      {
+        "pid": 12744,
+        "role": "wv2-browser",
+        "privateWsMb": 23.5,
+        "commitMb": 32.49,
+        "workingSetMb": 113.77
+      },
+      {
+        "pid": 13204,
+        "role": "crashpad-handler",
+        "privateWsMb": 1.62,
+        "commitMb": 2.68,
+        "workingSetMb": 10.08
+      },
+      {
+        "pid": 3612,
+        "role": "gpu-process",
+        "privateWsMb": 36.61,
+        "commitMb": 353.55,
+        "workingSetMb": 91
+      },
+      {
+        "pid": 13452,
+        "role": "utility",
+        "privateWsMb": 5.29,
+        "commitMb": 10.13,
+        "workingSetMb": 38.11
+      },
+      {
+        "pid": 7468,
+        "role": "utility",
+        "privateWsMb": 2.78,
+        "commitMb": 7.17,
+        "workingSetMb": 20.48
+      },
+      {
+        "pid": 6280,
+        "role": "renderer",
+        "privateWsMb": 50.97,
+        "commitMb": 61.16,
+        "workingSetMb": 109.93
+      }
+    ]
+  },
+  "idleHiddenSuspended": {}
+}

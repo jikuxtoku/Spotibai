@@ -29,6 +29,19 @@
 | **Windows Handles (process tree)** | — | **`3286`** | Baseline before trim |
 | **Release Binary Size (`spotibai.exe`)** | `132.15 MB` portable | **`31.08 MB`** | 4.25× smaller before `lto="fat"` + `strip="symbols"` |
 
+## Addendum: True Windows Private Working Set (`WorkingSetPrivate`) Breakdown (Non-CDP)
+Earlier `PrivateMemorySize64` reported **virtual commit charge** (`443–448 MB`, dominated by NVIDIA's `344 MB` driver reservation inside `gpu-process`). Measuring true Windows **Private Working Set (`Win32_PerfFormattedData_PerfProc_Process.WorkingSetPrivate`)** — matching Task Manager and Electron v2.1.0's `177.6 MB` baseline — shows Phase 1 is already **`107.43 MB`** (**39.5% below Electron**):
+
+| Process Role | Private WS (`WorkingSetPrivate`) | Commit Charge | Total WS |
+|---|---:|---:|---:|
+| `rust-host` (`spotibai.exe`) | **`7.23 MB`** | `9.56 MB` | `42.69 MB` |
+| `wv2-browser` | `22.35 MB` | `30.08 MB` | `105.43 MB` |
+| `gpu-process` | `35.51 MB` | `344.44 MB` | `88.01 MB` |
+| `renderer` | `32.29 MB` | `43.04 MB` | `86.43 MB` |
+| `utility` (×2) | `8.43 MB` | `17.75 MB` | `58.75 MB` |
+| `crashpad-handler` | `1.62 MB` | `2.69 MB` | `10.07 MB` |
+| **TOTAL (all 7 procs)** | **`107.43 MB`** | `447.56 MB` | `391.38 MB` |
+
 ## Key Findings Driving Phase 2
 1. **Rust host is extraordinarily lean (`8.57 MB` Private WS, `14 ms` boot, `0.7 ms` IPC)** — all remaining RAM and VRAM footprint lives inside WebView2 child processes (especially when CDP is attached and `TrySuspend` is disabled).
 2. **Phase 2.1 (CPU):** Add zero-alloc RT render test, SoA AVX2/SSE4.2 SIMD 15-band EQ, `criterion` benches, and `lto = "fat"` + `panic = "abort"` + `strip = "symbols"` + PGO (`scripts/build-pgo.ps1`).

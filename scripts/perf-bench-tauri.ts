@@ -29,14 +29,23 @@ function percentile(values: number[], p: number): number {
   return sorted[idx]!;
 }
 
+interface RoleRow {
+  pid: number;
+  role: string;
+  privateWsMb: number;
+  commitMb: number;
+  workingSetMb: number;
+}
+
 interface TreeMetrics {
   hostPid: number;
-  hostPrivateMb: number;
-  hostWorkingMb: number;
+  hostPrivateWsMb: number;
+  hostCommitMb: number;
   hostHandles: number;
   webviewCount: number;
-  webviewPrivateMb: number;
-  totalPrivateMb: number;
+  webviewPrivateWsMb: number;
+  totalPrivateWsMb: number;
+  totalCommitMb: number;
   totalWorkingMb: number;
   totalHandles: number;
   totalCpuSec: number;
@@ -44,12 +53,13 @@ interface TreeMetrics {
   gpuDedicatedMb: number;
   gpuSharedMb: number;
   ytDlpCount: number;
+  roles: RoleRow[];
 }
 
 function sampleProcessTree(hostPid: number): TreeMetrics {
   const ps = `
 $hostPid = ${hostPid}
-$all = Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name
+$all = Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine
 $byParent = @{}
 foreach ($p in $all) {
   $pp = [int]$p.ParentProcessId
@@ -66,20 +76,25 @@ while ($q.Count -gt 0) {
   }
 }
 $procs = foreach ($id in $pids) { Get-Process -Id $id -ErrorAction SilentlyContinue }
-$hostProc = $procs | Where-Object { $_.Id -eq $hostPid } | Select-Object -First 1
-$wvProcs = $procs | Where-Object { $_.Id -ne $hostPid -and $_.ProcessName -match 'msedgewebview2' }
-$hostPriv = if ($hostProc) { $hostProc.PrivateMemorySize64 / 1MB } else { 0 }
-$hostWs = if ($hostProc) { $hostProc.WorkingSet64 / 1MB } else { 0 }
-$hostH = if ($hostProc) { $hostProc.HandleCount } else { 0 }
-$wvPriv = ($wvProcs | Measure-Object PrivateMemorySize64 -Sum).Sum / 1MB
-$totPriv = ($procs | Measure-Object PrivateMemorySize64 -Sum).Sum / 1MB
-$totWs = ($procs | Measure-Object WorkingSet64 -Sum).Sum / 1MB
-$totH = ($procs | Measure-Object HandleCount -Sum).Sum
-$totCpu = ($procs | Measure-Object CPU -Sum).Sum
+$perf = Get-CimInstance Win32_PerfFormattedData_PerfProc_Process | Where-Object { $pids.Contains([int]$_.IDProcess) }
+$roles = @()
+$hostPriv = 0.0; $hostCom = 0.0; $hostH = 0; $wvPriv = 0.0; $wvCount = 0
+$totPriv = 0.0; $totCom = 0.0; $totWs = 0.0; $totH = 0; $totCpu = 0.0
+foreach ($gp in $procs) {
+  $id = [int]$gp.Id
+  $pf = $perf | Where-Object { [int]$_.IDProcess -eq $id } | Select-Object -First 1
+  $cl = ($all | Where-Object { [int]$_.ProcessId -eq $id } | Select-Object -First 1).CommandLine
+  $role = if ($id -eq $hostPid) { 'rust-host' } elseif ($cl -match '--type=([^\\s]+)') { $Matches[1] } else { 'wv2-browser' }
+  $pws = if ($pf) { [double]$pf.WorkingSetPrivate / 1MB } else { 0.0 }
+  $com = [double]$gp.PrivateMemorySize64 / 1MB
+  $ws = [double]$gp.WorkingSet64 / 1MB
+  $totPriv += $pws; $totCom += $com; $totWs += $ws; $totH += [int]$gp.HandleCount; $totCpu += [double]$gp.CPU
+  if ($id -eq $hostPid) { $hostPriv = $pws; $hostCom = $com; $hostH = [int]$gp.HandleCount }
+  else { $wvPriv += $pws; $wvCount++ }
+  $roles += [PSCustomObject]@{ pid=$id; role=$role; privateWsMb=[math]::Round($pws,2); commitMb=[math]::Round($com,2); workingSetMb=[math]::Round($ws,2) }
+}
 $yt = (Get-Process -Name 'yt-dlp' -ErrorAction SilentlyContinue | Measure-Object).Count
-$gpu = 0.0
-$gpuDed = 0.0
-$gpuShr = 0.0
+$gpu = 0.0; $gpuDed = 0.0; $gpuShr = 0.0
 try {
   $samples = (Get-Counter '\\GPU Engine(*)\\Utilization Percentage' -ErrorAction Stop).CounterSamples
   foreach ($s in $samples) {
@@ -101,12 +116,13 @@ try {
 } catch {}
 [PSCustomObject]@{
   hostPid = $hostPid
-  hostPrivateMb = [math]::Round($hostPriv, 2)
-  hostWorkingMb = [math]::Round($hostWs, 2)
+  hostPrivateWsMb = [math]::Round($hostPriv, 2)
+  hostCommitMb = [math]::Round($hostCom, 2)
   hostHandles = [int]$hostH
-  webviewCount = @($wvProcs).Count
-  webviewPrivateMb = [math]::Round($wvPriv, 2)
-  totalPrivateMb = [math]::Round($totPriv, 2)
+  webviewCount = [int]$wvCount
+  webviewPrivateWsMb = [math]::Round($wvPriv, 2)
+  totalPrivateWsMb = [math]::Round($totPriv, 2)
+  totalCommitMb = [math]::Round($totCom, 2)
   totalWorkingMb = [math]::Round($totWs, 2)
   totalHandles = [int]$totH
   totalCpuSec = [math]::Round($totCpu, 4)
@@ -114,24 +130,26 @@ try {
   gpuDedicatedMb = [math]::Round($gpuDed, 2)
   gpuSharedMb = [math]::Round($gpuShr, 2)
   ytDlpCount = [int]$yt
-} | ConvertTo-Json -Compress
+  roles = $roles
+} | ConvertTo-Json -Depth 4 -Compress
 `;
   const res = spawnSync('powershell.exe', ['-NoProfile', '-Command', ps], {
     encoding: 'utf8',
     windowsHide: true,
-    timeout: 20000,
+    timeout: 25000,
   });
   try {
     return JSON.parse((res.stdout || '').trim()) as TreeMetrics;
   } catch {
     return {
       hostPid,
-      hostPrivateMb: 0,
-      hostWorkingMb: 0,
+      hostPrivateWsMb: 0,
+      hostCommitMb: 0,
       hostHandles: 0,
       webviewCount: 0,
-      webviewPrivateMb: 0,
-      totalPrivateMb: 0,
+      webviewPrivateWsMb: 0,
+      totalPrivateWsMb: 0,
+      totalCommitMb: 0,
       totalWorkingMb: 0,
       totalHandles: 0,
       totalCpuSec: 0,
@@ -139,6 +157,7 @@ try {
       gpuDedicatedMb: 0,
       gpuSharedMb: 0,
       ytDlpCount: 0,
+      roles: [],
     };
   }
 }
@@ -185,20 +204,22 @@ async function launchSpotibai(
   exePath: string,
   portableDir: string,
   enableSuspend: boolean,
+  withCdp: boolean,
 ): Promise<{ child: ChildProcess; launchToReadyMs: number; engineBootMs: number }> {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    SPOTIBAI_PORTABLE_DIR: portableDir,
+    SPOTIBAI_ENABLE_SUSPEND: enableSuspend ? '1' : '0',
+    SPOTIBAI_DISABLE_SUSPEND: enableSuspend ? '0' : '1',
+  };
+  if (withCdp) {
+    env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = `--remote-debugging-port=${CDP_PORT}`;
+  }
   const t0 = performance.now();
-  const child = spawn(exePath, [], {
-    env: {
-      ...process.env,
-      SPOTIBAI_PORTABLE_DIR: portableDir,
-      SPOTIBAI_ENABLE_SUSPEND: enableSuspend ? '1' : '0',
-      SPOTIBAI_DISABLE_SUSPEND: enableSuspend ? '0' : '1',
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT}`,
-    },
-    stdio: 'ignore',
-    windowsHide: false,
-  });
-
+  const child = spawn(exePath, [], { env, stdio: 'ignore', windowsHide: false });
+  if (!withCdp) {
+    return { child, launchToReadyMs: 0, engineBootMs: 0 };
+  }
   const browser = await waitForCdp(CDP_PORT, 20000);
   const mainPage = await waitForMainPage(browser, 15000);
   const launchToReadyMs = round(performance.now() - t0, 1);
@@ -217,12 +238,12 @@ function killProcessTree(pid?: number): void {
 
 async function main(): Promise<void> {
   const exePath = parseArg('exe', DEFAULT_EXE);
-  const label = parseArg('label', 'phase1-baseline');
+  const label = parseArg('label', 'phase2');
   const outPath = parseArg('out', '');
-  const enableSuspend = parseArg('suspend', '0') === '1';
+  const enableSuspend = parseArg('suspend', '1') === '1';
   const startupRuns = Number.parseInt(parseArg('startup-runs', '5'), 10) || 5;
   const idleSec = Number.parseInt(parseArg('idle-sec', '15'), 10) || 15;
-  const cdpAudit = parseArg('cdp-audit', '0') === '1';
+  const cdpAudit = parseArg('cdp-audit', '1') === '1';
 
   if (!fs.existsSync(exePath)) {
     throw new Error(`Executable not found: ${exePath}`);
@@ -233,9 +254,9 @@ async function main(): Promise<void> {
   console.log(`\n=== Spotibai Tauri v2 + Rust Benchmark (${label}) ===`);
   console.log(`Binary: ${exePath} (${fileSizeMb} MB) | Suspend: ${enableSuspend}\n`);
 
-  // Warmup first-run WebView2 data directory creation once so cold startup reflects real repeat launches
+  // Warmup first-run WebView2 data dir once
   {
-    const w = await launchSpotibai(exePath, tempDir, enableSuspend);
+    const w = await launchSpotibai(exePath, tempDir, enableSuspend, true);
     killProcessTree(w.child.pid);
     await new Promise((r) => setTimeout(r, 700));
   }
@@ -247,6 +268,7 @@ async function main(): Promise<void> {
       exePath,
       tempDir,
       enableSuspend,
+      true,
     );
     startupSamples.push(launchToReadyMs);
     engineSamples.push(engineBootMs);
@@ -255,16 +277,13 @@ async function main(): Promise<void> {
     await new Promise((r) => setTimeout(r, 700));
   }
 
-  // Sustained session for Idle Visible RAM / CPU / GPU / VRAM + IPC latencies
-  const { child } = await launchSpotibai(exePath, tempDir, enableSuspend);
-  const hostPid = child.pid!;
-  try {
-    await new Promise((r) => setTimeout(r, 3000));
-
-    // Measure IPC round-trip latencies (prefs_get + seek/skip invoke path)
-    let ipcMetrics: Record<string, unknown> = {};
-    let cdpAuditResult: Record<string, unknown> = {};
-    {
+  // 1. CDP metrics + IPC latency + Layer/Paint audit
+  let ipcMetrics: Record<string, unknown> = {};
+  let cdpAuditResult: Record<string, unknown> = {};
+  {
+    const { child } = await launchSpotibai(exePath, tempDir, enableSuspend, true);
+    try {
+      await new Promise((r) => setTimeout(r, 2500));
       const browser = await waitForCdp(CDP_PORT, 15000);
       const mainPage = await waitForMainPage(browser);
       ipcMetrics = await mainPage.evaluate(async () => {
@@ -285,7 +304,6 @@ async function main(): Promise<void> {
           backendStatusP50Ms: Math.round((samplesStatus[Math.floor(samplesStatus.length / 2)] ?? 0) * 100) / 100,
         };
       });
-
       if (cdpAudit) {
         const cdp = await mainPage.context().newCDPSession(mainPage);
         await cdp.send('Performance.enable');
@@ -305,94 +323,111 @@ async function main(): Promise<void> {
         };
       }
       await browser.close().catch(() => undefined);
+    } finally {
+      killProcessTree(child.pid);
+      await new Promise((r) => setTimeout(r, 800));
     }
+  }
 
-    // Idle visible sampling
-    const cores = Math.max(1, os.cpus().length);
-    const vis0 = sampleProcessTree(hostPid);
+  // 2. TRUE Non-CDP Visible Idle RAM / CPU / GPU / VRAM (matches real end-user Task Manager!)
+  const cores = Math.max(1, os.cpus().length);
+  const { child: nonCdpChild } = await launchSpotibai(exePath, tempDir, false, false);
+  const nonCdpPid = nonCdpChild.pid!;
+  let idleVisible: Record<string, unknown> = {};
+  try {
+    await new Promise((r) => setTimeout(r, 4000));
+    const vis0 = sampleProcessTree(nonCdpPid);
     const visStart = Date.now();
     await new Promise((r) => setTimeout(r, idleSec * 1000));
-    const vis1 = sampleProcessTree(hostPid);
+    const vis1 = sampleProcessTree(nonCdpPid);
     const visElapsed = (Date.now() - visStart) / 1000;
     const visCpuAvg = round(((vis1.totalCpuSec - vis0.totalCpuSec) / (visElapsed * cores)) * 100, 2);
+    idleVisible = {
+      durationSec: idleSec,
+      cpuAvgPct: Math.max(0, visCpuAvg),
+      hostPrivateWsMb: vis1.hostPrivateWsMb,
+      webviewCount: vis1.webviewCount,
+      webviewPrivateWsMb: vis1.webviewPrivateWsMb,
+      totalPrivateWsMb: vis1.totalPrivateWsMb,
+      totalCommitMb: vis1.totalCommitMb,
+      totalWorkingMb: vis1.totalWorkingMb,
+      gpuPct: vis1.gpuPct,
+      gpuDedicatedMb: vis1.gpuDedicatedMb,
+      gpuSharedMb: vis1.gpuSharedMb,
+      handles: vis1.totalHandles,
+      ytDlpCount: vis1.ytDlpCount,
+      roles: vis1.roles,
+    };
+  } finally {
+    killProcessTree(nonCdpPid);
+    await new Promise((r) => setTimeout(r, 800));
+  }
 
-    // Hidden / TrySuspend sampling
-    let hiddenMetrics: Record<string, unknown> = {};
-    if (enableSuspend) {
-      const browser = await waitForCdp(CDP_PORT, 10000).catch(() => null);
-      const mainPage = browser ? await waitForMainPage(browser).catch(() => null) : null;
-      if (mainPage) {
-        await mainPage
-          .evaluate(() => {
-            void window.reZero?.windowControls?.close?.();
-          })
-          .catch(() => undefined);
-      }
-      await browser?.close().catch(() => undefined);
-      await new Promise((r) => setTimeout(r, 4500)); // Past 2.5 s TrySuspend debounce
-      const hid0 = sampleProcessTree(hostPid);
+  // 3. Hidden / TrySuspend RAM / CPU / GPU / VRAM
+  let hiddenMetrics: Record<string, unknown> = {};
+  if (enableSuspend) {
+    const { child: suspChild } = await launchSpotibai(exePath, tempDir, true, true);
+    const suspPid = suspChild.pid!;
+    try {
+      const browser = await waitForCdp(CDP_PORT, 15000);
+      const mainPage = await waitForMainPage(browser);
+      await mainPage.evaluate(() => {
+        void window.reZero?.windowControls?.close?.();
+      });
+      await browser.close().catch(() => undefined);
+      await new Promise((r) => setTimeout(r, 5000)); // Past 2.5 s TrySuspend debounce + working-set trim
+      const hid0 = sampleProcessTree(suspPid);
       const hidStart = Date.now();
       await new Promise((r) => setTimeout(r, 10_000));
-      const hid1 = sampleProcessTree(hostPid);
+      const hid1 = sampleProcessTree(suspPid);
       const hidElapsed = (Date.now() - hidStart) / 1000;
       const hidCpuAvg = round(((hid1.totalCpuSec - hid0.totalCpuSec) / (hidElapsed * cores)) * 100, 2);
       hiddenMetrics = {
         cpuAvgPct: Math.max(0, hidCpuAvg),
-        hostPrivateMb: hid1.hostPrivateMb,
+        hostPrivateWsMb: hid1.hostPrivateWsMb,
         webviewCount: hid1.webviewCount,
-        webviewPrivateMb: hid1.webviewPrivateMb,
-        totalPrivateMb: hid1.totalPrivateMb,
+        webviewPrivateWsMb: hid1.webviewPrivateWsMb,
+        totalPrivateWsMb: hid1.totalPrivateWsMb,
+        totalCommitMb: hid1.totalCommitMb,
         totalWorkingMb: hid1.totalWorkingMb,
         gpuPct: hid1.gpuPct,
         gpuDedicatedMb: hid1.gpuDedicatedMb,
         gpuSharedMb: hid1.gpuSharedMb,
         handles: hid1.totalHandles,
         ytDlpCount: hid1.ytDlpCount,
+        roles: hid1.roles,
       };
+    } finally {
+      killProcessTree(suspPid);
     }
-
-    const report = {
-      label,
-      timestamp: new Date().toISOString(),
-      exePath,
-      exeSizeMb: fileSizeMb,
-      enableSuspend,
-      startupMs: {
-        samples: startupSamples,
-        p50: percentile(startupSamples, 50),
-        p95: percentile(startupSamples, 95),
-        max: Math.max(...startupSamples),
-        engineP50: percentile(engineSamples, 50),
-      },
-      ipcMetrics,
-      cdpAudit: cdpAuditResult,
-      idleVisible: {
-        durationSec: idleSec,
-        cpuAvgPct: Math.max(0, visCpuAvg),
-        hostPrivateMb: vis1.hostPrivateMb,
-        webviewCount: vis1.webviewCount,
-        webviewPrivateMb: vis1.webviewPrivateMb,
-        totalPrivateMb: vis1.totalPrivateMb,
-        totalWorkingMb: vis1.totalWorkingMb,
-        gpuPct: vis1.gpuPct,
-        gpuDedicatedMb: vis1.gpuDedicatedMb,
-        gpuSharedMb: vis1.gpuSharedMb,
-        handles: vis1.totalHandles,
-        ytDlpCount: vis1.ytDlpCount,
-      },
-      idleHiddenSuspended: hiddenMetrics,
-    };
-
-    console.log('\n--- Results ---');
-    console.log(JSON.stringify(report, null, 2));
-    if (outPath) {
-      fs.mkdirSync(path.dirname(outPath), { recursive: true });
-      fs.writeFileSync(outPath, JSON.stringify(report, null, 2));
-    }
-  } finally {
-    killProcessTree(hostPid);
-    fs.rmSync(tempDir, { recursive: true, force: true });
   }
+
+  const report = {
+    label,
+    timestamp: new Date().toISOString(),
+    exePath,
+    exeSizeMb: fileSizeMb,
+    enableSuspend,
+    startupMs: {
+      samples: startupSamples,
+      p50: percentile(startupSamples, 50),
+      p95: percentile(startupSamples, 95),
+      max: Math.max(...startupSamples),
+      engineP50: percentile(engineSamples, 50),
+    },
+    ipcMetrics,
+    cdpAudit: cdpAuditResult,
+    idleVisible,
+    idleHiddenSuspended: hiddenMetrics,
+  };
+
+  console.log('\n--- Results ---');
+  console.log(JSON.stringify(report, null, 2));
+  if (outPath) {
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    fs.writeFileSync(outPath, JSON.stringify(report, null, 2));
+  }
+  fs.rmSync(tempDir, { recursive: true, force: true });
 }
 
 main().catch((err) => {
