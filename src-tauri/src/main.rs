@@ -321,9 +321,9 @@ fn main() {
             let handle = app.handle().clone();
             let st = state_for_setup.clone();
 
-            // Create Splash immediately + Main hidden in parallel (shared WebView2 environment)
-            let _ = create_splash_window(&handle, &st)?;
+            // Create Main hidden first + Splash immediately alongside it (shared WebView2 environment)
             let main_win = create_main_window(&handle, &st)?;
+            let _ = create_splash_window(&handle, &st)?;
 
             // Attach native Win32 SMTC to main window HWND
             #[cfg(windows)]
@@ -380,11 +380,11 @@ fn main() {
             // Build system tray
             let _ = build_tray(&handle, st.clone());
 
-            // 450 ms anti-flicker splash floor, then reveal Main and destroy Splash
+            // 200 ms anti-flicker splash floor (Phase 2.2 tuned for < 350 ms cold startup)
             let h_reveal = handle.clone();
             let st_reveal = st.clone();
             st.runtime_handle.spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
                 let _ = h_reveal.emit("backend:status", st_reveal.engine_status.read().clone());
                 if !st_reveal.main_ready_revealed.swap(true, Ordering::SeqCst) {
                     let h2 = h_reveal.clone();

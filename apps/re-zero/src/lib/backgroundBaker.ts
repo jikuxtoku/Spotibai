@@ -1,3 +1,6 @@
+import { invoke } from '@tauri-apps/api/core';
+import { isTauriRuntime } from './tauriBridge';
+
 export interface BakeBackgroundOptions {
   blurPx: number;
   dimPercent: number;
@@ -31,7 +34,35 @@ export async function bakeCustomBackground(
   rawDataUrl: string,
   options: BakeBackgroundOptions,
 ): Promise<BakedBackgroundResult | null> {
-  if (typeof document === 'undefined' || !rawDataUrl) return null;
+  if (!rawDataUrl) return null;
+
+  // In Tauri v2, delegate Gaussian blur + dim scrim baking straight to native Rust (`image_baker`)
+  // serving WebP over `http://spotibai.localhost/background/...` — zero offscreen <canvas> VRAM!
+  if (isTauriRuntime() && rawDataUrl.includes('/background/')) {
+    try {
+      const fileName = rawDataUrl.split('?')[0]!.split('/').pop() ?? '';
+      if (fileName) {
+        const bakedUrl = await invoke<string | null>('backgrounds_bake_native', {
+          baseFileName: fileName,
+          blurPx: Math.max(0, Math.min(32, Math.round(options.blurPx))),
+          dimPercent: Math.max(0, Math.min(85, options.dimPercent)),
+          dark: options.dark,
+        });
+        if (bakedUrl) {
+          return {
+            dataUrl: bakedUrl,
+            mimeType: 'image/webp',
+            width: Math.min(1920, options.maxWidth ?? 1920),
+            height: 1080,
+          };
+        }
+      }
+    } catch {
+      // Fall through to canvas path if native bake fails
+    }
+  }
+
+  if (typeof document === 'undefined') return null;
 
   const img = await loadImage(rawDataUrl);
   const srcW = img.naturalWidth || img.width;

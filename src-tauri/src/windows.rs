@@ -9,11 +9,17 @@ use crate::state::AppState;
 /// Identical WebView2 flags across ALL windows (Splash, Main, Mini) so they share a single
 /// `CoreWebView2Environment` (one browser + GPU process, zero duplicates).
 pub const WEBVIEW2_BROWSER_ARGS: &str = concat!(
-    "--disable-features=msSmartScreenProtection,msEdgeSidebarV2,Translate,InterestFeedContentSuggestions ",
+    "--disable-features=msSmartScreenProtection,msEdgeSidebarV2,Translate,InterestFeedContentSuggestions,OptimizationHints,MediaRouter,CalculateNativeWinOcclusion ",
     "--disable-background-timer-throttling ",
+    "--disable-background-networking ",
+    "--disable-extensions ",
+    "--disable-component-extensions-with-background-pages ",
     "--disable-sync ",
     "--no-first-run ",
-    "--disable-component-update"
+    "--disable-component-update ",
+    "--disable-breakpad ",
+    "--js-flags=--max-old-space-size=128 ",
+    "--renderer-process-limit=1"
 );
 
 pub fn is_stress_mode() -> bool {
@@ -220,9 +226,10 @@ pub fn destroy_mini_window(app: &AppHandle) {
 }
 
 pub fn is_suspend_enabled() -> bool {
-    // Phase 1 baseline defaults to false so Phase 2.2 TrySuspend gains are cleanly measured;
-    // flip default to true in Phase 2.2.
-    std::env::var("SPOTIBAI_ENABLE_SUSPEND").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    // Phase 2.2: TrySuspend() enabled by default for 0.0% background GPU & minimal RAM.
+    // Opt out only via SPOTIBAI_DISABLE_SUSPEND=1 or --stress-mode.
+    !std::env::var("SPOTIBAI_DISABLE_SUSPEND")
+        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
 pub fn schedule_main_webview_suspend(app: &AppHandle, state: &AppState, delay_ms: u64) {
@@ -257,6 +264,7 @@ pub fn suspend_main_webview_now(app: &AppHandle, state: &AppState) {
             let controller = wv.controller();
             let _ = spotibai_platform_win::webview2_suspend::suspend_webview2(&controller);
         });
+        spotibai_platform_win::trim_current_working_set();
     }
     #[cfg(not(windows))]
     let _ = app;

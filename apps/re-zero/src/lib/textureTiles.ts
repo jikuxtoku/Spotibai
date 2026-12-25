@@ -1,4 +1,5 @@
 import type { TexturePreset } from '@kaijin-re-zero/shared';
+import { isTauriRuntime, SPOTIBAI_PROTOCOL_ORIGIN } from './tauriBridge';
 
 const tileCache = new Map<string, { dataUrl: string; size: number }>();
 
@@ -202,11 +203,28 @@ function renderTile(
  * Returns a cached seamless PNG tile data URI for the given texture preset.
  * Pre-baked once per preset/polarity on an offscreen canvas with zero live SVG filters.
  */
+const TEXTURE_CSS_SIZES: Record<Exclude<TexturePreset, 'none'>, number> = {
+  'film-grain': 128,
+  paper: 192,
+  'brushed-metal': 128,
+  'frosted-glass': 128,
+  'noise-gradient': 128,
+  fabric: 16,
+  topographic: 256,
+};
+
 export function getPrebakedTextureTile(
   preset: TexturePreset,
   dark: boolean,
 ): { dataUrl: string; size: number } | null {
   if (preset === 'none') return null;
+  if (isTauriRuntime()) {
+    // Zero offscreen <canvas>, zero base64: served directly from native Rust spotibai:// protocol!
+    return {
+      dataUrl: `${SPOTIBAI_PROTOCOL_ORIGIN}/texture/${preset}?dark=${dark ? '1' : '0'}`,
+      size: TEXTURE_CSS_SIZES[preset] ?? 128,
+    };
+  }
   const key = `${preset}|${dark ? 'd' : 'l'}`;
   const cached = tileCache.get(key);
   if (cached) return cached;

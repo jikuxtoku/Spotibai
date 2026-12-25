@@ -30,6 +30,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 parking_lot.workspace = true
 image.workspace = true
+fast_image_resize.workspace = true
 sha1.workspace = true
 hex.workspace = true
 base64.workspace = true

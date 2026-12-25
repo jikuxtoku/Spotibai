@@ -1,9 +1,44 @@
 use std::io::Cursor;
-use image::{imageops::FilterType, DynamicImage, ImageFormat, Rgba, RgbaImage};
+use fast_image_resize::{images::Image as FirImage, FilterType as FirFilter, PixelType, ResizeAlg, ResizeOptions, Resizer};
+use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use sha1::{Digest, Sha1};
 use spotibai_core::{build_theme_from_palette, extract_palette_from_rgba, ExtractedPalette, Mulberry32, TexturePreset};
 
-/// Center-crops & downscales an avatar to `256x256` PNG bytes.
+fn simd_resize_rgba(src: &DynamicImage, dst_w: u32, dst_h: u32, filter: FirFilter) -> DynamicImage {
+    let w = dst_w.max(1);
+    let h = dst_h.max(1);
+    let rgba = src.to_rgba8();
+    let (sw, sh) = (rgba.width(), rgba.height());
+    if sw == w && sh == h {
+        return DynamicImage::ImageRgba8(rgba);
+    }
+    let src_fir = match FirImage::from_vec_u8(sw, sh, rgba.into_raw(), PixelType::U8x4) {
+        Ok(img) => img,
+        Err(_) => return src.resize_exact(w, h, image::imageops::FilterType::Triangle),
+    };
+    let mut dst_fir = FirImage::new(w, h, PixelType::U8x4);
+    let mut resizer = Resizer::new();
+    let opts = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(filter));
+    if resizer.resize(&src_fir, &mut dst_fir, &opts).is_ok() {
+        if let Some(out) = RgbaImage::from_raw(w, h, dst_fir.into_vec()) {
+            return DynamicImage::ImageRgba8(out);
+        }
+    }
+    src.resize_exact(w, h, image::imageops::FilterType::Triangle)
+}
+
+fn simd_fit_max(src: &DynamicImage, max_dim: u32, filter: FirFilter) -> DynamicImage {
+    let (w, h) = (src.width(), src.height());
+    if w <= max_dim && h <= max_dim {
+        return src.clone();
+    }
+    let scale = (max_dim as f32 / w.max(h) as f32).min(1.0);
+    let dw = (w as f32 * scale).round().max(1.0) as u32;
+    let dh = (h as f32 * scale).round().max(1.0) as u32;
+    simd_resize_rgba(src, dw, dh, filter)
+}
+
+/// Center-crops & downscales an avatar to `256x256` PNG bytes via SIMD `fast_image_resize`.
 pub fn process_avatar_bytes(raw: &[u8]) -> Result<(Vec<u8>, String), String> {
     let img = image::load_from_memory(raw).map_err(|e| format!("Invalid image: {e}"))?;
     let w = img.width();
@@ -12,7 +47,7 @@ pub fn process_avatar_bytes(raw: &[u8]) -> Result<(Vec<u8>, String), String> {
     let x = (w - side) / 2;
     let y = (h - side) / 2;
     let cropped = img.crop_imm(x, y, side, side);
-    let resized = cropped.resize_exact(256, 256, FilterType::Lanczos3);
+    let resized = simd_resize_rgba(&cropped, 256, 256, FirFilter::Lanczos3);
     let mut out = Vec::new();
     resized
         .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
@@ -24,13 +59,7 @@ pub fn process_avatar_bytes(raw: &[u8]) -> Result<(Vec<u8>, String), String> {
 /// Downscales custom background to `<= 1920px` and returns `(bytes, ext, width, height)`.
 pub fn import_background_bytes(raw: &[u8]) -> Result<(Vec<u8>, &'static str, u32, u32), String> {
     let img = image::load_from_memory(raw).map_err(|e| format!("Invalid background image: {e}"))?;
-    let (w, h) = (img.width(), img.height());
-    let max_dim = 1920u32;
-    let resized = if w > max_dim || h > max_dim {
-        img.resize(max_dim, max_dim, FilterType::CatmullRom)
-    } else {
-        img
-    };
+    let resized = simd_fit_max(&img, 1920, FirFilter::CatmullRom);
     let (rw, rh) = (resized.width(), resized.height());
     let mut out = Vec::new();
     resized
@@ -47,13 +76,7 @@ pub fn bake_background_webp(
     dark: bool,
 ) -> Result<Vec<u8>, String> {
     let img = image::load_from_memory(raw).map_err(|e| format!("Decode bg failed: {e}"))?;
-    let (w, h) = (img.width(), img.height());
-    let max_dim = 1920u32;
-    let mut base = if w > max_dim || h > max_dim {
-        img.resize(max_dim, max_dim, FilterType::CatmullRom)
-    } else {
-        img
-    };
+    let mut base = simd_fit_max(&img, 1920, FirFilter::CatmullRom);
     if blur_px > 0.25 {
         let sigma = blur_px.clamp(0.0, 32.0);
         base = base.blur(sigma);
@@ -79,20 +102,16 @@ pub fn bake_background_webp(
 
 pub fn extract_palette_from_bytes(raw: &[u8], prefer_dark: Option<bool>) -> Result<ExtractedPalette, String> {
     let img = image::load_from_memory(raw).map_err(|e| e.to_string())?;
-    let small = img.resize_exact(64, 64, FilterType::Triangle).to_rgba8();
+    let small = simd_resize_rgba(&img, 64, 64, FirFilter::Bilinear).to_rgba8();
     let raw_pal = extract_palette_from_rgba(small.as_raw(), 64, 64);
     Ok(build_theme_from_palette(raw_pal, prefer_dark))
 }
 
-/// Resizes artwork to display bucket (`96`, `360`, or `544` px) encoded as WebP.
+/// Resizes artwork to display bucket (`96`, `360`, or `544` px) encoded as WebP via SIMD `fast_image_resize`.
 pub fn resize_artwork_bucket(raw: &[u8], max_px: u32) -> Result<Vec<u8>, String> {
     let img = image::load_from_memory(raw).map_err(|e| e.to_string())?;
     let target = max_px.clamp(32, 1024);
-    let out_img = if img.width() > target || img.height() > target {
-        img.resize(target, target, FilterType::Triangle)
-    } else {
-        img
-    };
+    let out_img = simd_fit_max(&img, target, FirFilter::Bilinear);
     let mut out = Vec::new();
     out_img
         .write_to(&mut Cursor::new(&mut out), ImageFormat::WebP)

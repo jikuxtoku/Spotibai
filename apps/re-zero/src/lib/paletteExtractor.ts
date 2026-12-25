@@ -1,4 +1,6 @@
+import { invoke } from '@tauri-apps/api/core';
 import type { ExtractedPalette } from '@kaijin-re-zero/shared';
+import { isTauriRuntime } from './tauriBridge';
 
 export type RgbTuple = [number, number, number];
 
@@ -401,6 +403,16 @@ export async function extractPaletteFromDataUrl(
   dataUrl: string,
   preferDark?: boolean,
 ): Promise<ExtractedPalette> {
+  if (isTauriRuntime() && (dataUrl.startsWith('http://') || dataUrl.startsWith('https://'))) {
+    try {
+      return await invoke<ExtractedPalette>('image_extract_palette', {
+        url: dataUrl,
+        preferDark,
+      });
+    } catch {
+      // Fall back cleanly if remote URL fails
+    }
+  }
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => {
