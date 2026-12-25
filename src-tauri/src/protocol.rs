@@ -96,7 +96,7 @@ fn ok_response(body: Vec<u8>, mime: &str) -> Response<Vec<u8>> {
         .header(header::CACHE_CONTROL, "public, max-age=86400")
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .body(body)
-        .unwrap()
+        .unwrap_or_else(|_| Response::new(Vec::new()))
 }
 
 fn not_found() -> Response<Vec<u8>> {
@@ -104,7 +104,7 @@ fn not_found() -> Response<Vec<u8>> {
         .status(StatusCode::NOT_FOUND)
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
         .body(Vec::new())
-        .unwrap()
+        .unwrap_or_else(|_| Response::new(Vec::new()))
 }
 
 fn guess_mime(path: &std::path::Path) -> &'static str {

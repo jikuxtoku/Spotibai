@@ -106,19 +106,18 @@ fn ensure_queue_id(mut t: Track) -> Track {
 }
 
 #[tauri::command]
-pub fn health_get(state: State<'_, AppState>) -> HealthStatus {
-    HealthStatus {
+pub async fn health_get(state: State<'_, AppState>) -> Result<HealthStatus, String> {
+    Ok(HealthStatus {
         ok: true,
         service: "kaijin".into(),
         version: "2.1.0".into(),
         engine_ready: true,
         audio_engine: state.sources.engine_status(),
         authenticated: true,
-    }
+    })
 }
 
-#[tauri::command]
-pub fn settings_get(state: State<'_, AppState>) -> BridgeSettings {
+fn build_bridge_settings(state: &AppState) -> BridgeSettings {
     let prefs = state.prefs.get_merged();
     let repo = SettingsRepo::new(state.db.clone());
     let guild = repo
@@ -146,39 +145,49 @@ pub fn settings_get(state: State<'_, AppState>) -> BridgeSettings {
 }
 
 #[tauri::command]
-pub fn settings_patch(
+pub async fn settings_get(state: State<'_, AppState>) -> Result<BridgeSettings, String> {
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || build_bridge_settings(&st))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn settings_patch(
     app: AppHandle,
     state: State<'_, AppState>,
     patch: serde_json::Value,
-) -> BridgeSettings {
-    let next_prefs = state.prefs.patch(patch.clone());
-    if let Some(dir) = patch.get("musicDir").and_then(|v| v.as_str()) {
-        if !dir.trim().is_empty() {
-            state
-                .sources
-                .local_music
-                .set_music_dir(std::path::PathBuf::from(dir));
+) -> Result<BridgeSettings, String> {
+    let st = state.inner().clone();
+    let bs = tokio::task::spawn_blocking(move || {
+        let next_prefs = st.prefs.patch(patch.clone());
+        if let Some(dir) = patch.get("musicDir").and_then(|v| v.as_str()) {
+            if !dir.trim().is_empty() {
+                st.sources
+                    .local_music
+                    .set_music_dir(std::path::PathBuf::from(dir));
+            }
         }
-    }
-    state
-        .audio
-        .set_crossfade(next_prefs.crossfade_enabled, next_prefs.crossfade_duration_sec as f32);
-    state
-        .audio
-        .set_loudness_config(next_prefs.loudness_normalization, next_prefs.loudness_mode);
-    let bs = settings_get(state);
+        st.audio
+            .set_crossfade(next_prefs.crossfade_enabled, next_prefs.crossfade_duration_sec as f32);
+        st.audio
+            .set_loudness_config(next_prefs.loudness_normalization, next_prefs.loudness_mode);
+        build_bridge_settings(&st)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
     let _ = app.emit_to("main", "settings:update", &bs);
-    bs
+    Ok(bs)
 }
 
 #[tauri::command]
-pub fn player_get(state: State<'_, AppState>) -> serde_json::Value {
+pub async fn player_get(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
     let (player, queue) = state.audio.snapshot_state();
-    serde_json::json!({ "player": player, "queue": queue })
+    Ok(serde_json::json!({ "player": player, "queue": queue }))
 }
 
 #[tauri::command]
-pub fn player_toggle(app: AppHandle, state: State<'_, AppState>) -> PlayerState {
+pub async fn player_toggle(app: AppHandle, state: State<'_, AppState>) -> Result<PlayerState, String> {
     let (mut p, q) = state.audio.snapshot_state();
     if p.status == PlaybackStatus::Playing {
         state.audio.pause();
@@ -193,11 +202,11 @@ pub fn player_toggle(app: AppHandle, state: State<'_, AppState>) -> PlayerState 
     }
     state.audio.sync_from_ui(p.clone(), q);
     emit_player(&app, &p);
-    p
+    Ok(p)
 }
 
 #[tauri::command]
-pub fn player_pause(app: AppHandle, state: State<'_, AppState>) -> PlayerState {
+pub async fn player_pause(app: AppHandle, state: State<'_, AppState>) -> Result<PlayerState, String> {
     state.audio.pause();
     let (mut p, q) = state.audio.snapshot_state();
     p.status = PlaybackStatus::Paused;
@@ -205,11 +214,11 @@ pub fn player_pause(app: AppHandle, state: State<'_, AppState>) -> PlayerState {
     p.paused = true;
     state.audio.sync_from_ui(p.clone(), q);
     emit_player(&app, &p);
-    p
+    Ok(p)
 }
 
 #[tauri::command]
-pub fn player_resume(app: AppHandle, state: State<'_, AppState>) -> PlayerState {
+pub async fn player_resume(app: AppHandle, state: State<'_, AppState>) -> Result<PlayerState, String> {
     let _ = state.audio.resume();
     let (mut p, q) = state.audio.snapshot_state();
     if p.current_track.is_some() {
@@ -219,44 +228,50 @@ pub fn player_resume(app: AppHandle, state: State<'_, AppState>) -> PlayerState 
     }
     state.audio.sync_from_ui(p.clone(), q);
     emit_player(&app, &p);
-    p
+    Ok(p)
 }
 
 #[tauri::command]
-pub fn player_replay(app: AppHandle, state: State<'_, AppState>) -> PlayerState {
+pub async fn player_replay(app: AppHandle, state: State<'_, AppState>) -> Result<PlayerState, String> {
     state.audio.seek(0.0);
     let (mut p, q) = state.audio.snapshot_state();
     p.position_ms = 0.0;
     state.audio.sync_from_ui(p.clone(), q);
     emit_player(&app, &p);
-    p
+    Ok(p)
 }
 
 #[tauri::command]
-pub fn player_stop(app: AppHandle, state: State<'_, AppState>) -> PlayerState {
-    state.audio.stop();
-    let (mut p, mut q) = state.audio.snapshot_state();
-    p.status = PlaybackStatus::Idle;
-    p.playing = false;
-    p.paused = false;
-    p.position_ms = 0.0;
-    p.current_track = None;
-    q.current = None;
-    state.audio.sync_from_ui(p.clone(), q.clone());
+pub async fn player_stop(app: AppHandle, state: State<'_, AppState>) -> Result<PlayerState, String> {
+    let st = state.inner().clone();
+    let (p, q) = tokio::task::spawn_blocking(move || {
+        st.audio.stop();
+        let (mut p, mut q) = st.audio.snapshot_state();
+        p.status = PlaybackStatus::Idle;
+        p.playing = false;
+        p.paused = false;
+        p.position_ms = 0.0;
+        p.current_track = None;
+        q.current = None;
+        st.audio.sync_from_ui(p.clone(), q.clone());
+        (p, q)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
     emit_player(&app, &p);
     emit_queue(&app, &q);
-    p
+    Ok(p)
 }
 
 #[tauri::command]
-pub fn player_previous(app: AppHandle, state: State<'_, AppState>) -> PlayerState {
+pub async fn player_previous(app: AppHandle, state: State<'_, AppState>) -> Result<PlayerState, String> {
     let (mut p, mut q) = state.audio.snapshot_state();
     if state.audio.position_ms() > 3500.0 || q.previous.is_empty() {
         state.audio.seek(0.0);
         p.position_ms = 0.0;
         state.audio.sync_from_ui(p.clone(), q);
         emit_player(&app, &p);
-        return p;
+        return Ok(p);
     }
     if let Some(prev) = q.previous.pop() {
         if let Some(cur) = q.current.take() {
@@ -272,15 +287,15 @@ pub fn player_previous(app: AppHandle, state: State<'_, AppState>) -> PlayerStat
         emit_player(&app, &p);
         emit_queue(&app, &q);
     }
-    p
+    Ok(p)
 }
 
 #[tauri::command]
-pub fn player_skip(
+pub async fn player_skip(
     app: AppHandle,
     state: State<'_, AppState>,
     _payload: Option<PlayerSkipRequest>,
-) -> PlayerState {
+) -> Result<PlayerState, String> {
     let (mut p, mut q) = state.audio.snapshot_state();
     if !q.upcoming.is_empty() {
         let next_item = q.upcoming.remove(0);
@@ -310,53 +325,53 @@ pub fn player_skip(
     state.audio.sync_from_ui(p.clone(), q.clone());
     emit_player(&app, &p);
     emit_queue(&app, &q);
-    p
+    Ok(p)
 }
 
 #[tauri::command]
-pub fn player_seek(
+pub async fn player_seek(
     app: AppHandle,
     state: State<'_, AppState>,
     payload: PlayerSeekRequest,
-) -> PlayerState {
+) -> Result<PlayerState, String> {
     state.audio.seek(payload.position_ms);
     let (mut p, q) = state.audio.snapshot_state();
     p.position_ms = payload.position_ms;
     state.audio.sync_from_ui(p.clone(), q);
     emit_player(&app, &p);
-    p
+    Ok(p)
 }
 
 #[tauri::command]
-pub fn player_volume(
+pub async fn player_volume(
     app: AppHandle,
     state: State<'_, AppState>,
     payload: PlayerVolumeRequest,
-) -> PlayerState {
+) -> Result<PlayerState, String> {
     let vol = payload.volume.clamp(0, 150);
     state.audio.set_volume(vol as f32, false);
     let (mut p, q) = state.audio.snapshot_state();
     p.volume = vol;
     state.audio.sync_from_ui(p.clone(), q);
     emit_player(&app, &p);
-    p
+    Ok(p)
 }
 
 #[tauri::command]
-pub fn player_loop(
+pub async fn player_loop(
     app: AppHandle,
     state: State<'_, AppState>,
     payload: PlayerLoopRequest,
-) -> PlayerState {
+) -> Result<PlayerState, String> {
     let (mut p, q) = state.audio.snapshot_state();
     p.loop_mode = payload.loop_mode;
     state.audio.sync_from_ui(p.clone(), q);
     emit_player(&app, &p);
-    p
+    Ok(p)
 }
 
 #[tauri::command]
-pub fn player_shuffle(app: AppHandle, state: State<'_, AppState>) -> QueueState {
+pub async fn player_shuffle(app: AppHandle, state: State<'_, AppState>) -> Result<QueueState, String> {
     let (p, mut q) = state.audio.snapshot_state();
     let mut seed = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(1) as u64;
     let n = q.upcoming.len();
@@ -367,94 +382,115 @@ pub fn player_shuffle(app: AppHandle, state: State<'_, AppState>) -> QueueState 
     }
     state.audio.sync_from_ui(p, q.clone());
     emit_queue(&app, &q);
-    q
+    Ok(q)
 }
 
 #[tauri::command]
-pub fn player_autoplay(
+pub async fn player_autoplay(
     app: AppHandle,
     state: State<'_, AppState>,
     payload: PlayerToggleFeatureRequest,
-) -> PlayerState {
+) -> Result<PlayerState, String> {
     let (mut p, q) = state.audio.snapshot_state();
     p.autoplay = payload.enabled;
     state.audio.sync_from_ui(p.clone(), q);
     emit_player(&app, &p);
-    p
+    Ok(p)
 }
 
 #[tauri::command]
-pub fn player_eq(
+pub async fn player_eq(
     app: AppHandle,
     state: State<'_, AppState>,
     payload: PlayerEqRequest,
-) -> PlayerState {
-    let (mut p, q) = state.audio.snapshot_state();
-    if let Some(ref preset_name) = payload.preset {
-        let resolved = resolve_eq_preset_alias(preset_name);
-        if let Some(meta) = builtin_preset_by_name(&resolved) {
-            state.audio.set_eq_bands(preset_normalized_array(meta));
-            p.filters.eq_preset = meta.id.to_string();
-            p.filters.eq_bands = preset_bands_vec(meta);
-        } else if let Ok(Some(custom)) = EqRepo::new(state.db.clone()).get_by_name(preset_name) {
-            state.audio.set_eq_bands(bands_vec_to_array(&custom.bands));
-            p.filters.eq_preset = custom.name;
-            p.filters.eq_bands = custom.bands;
+) -> Result<PlayerState, String> {
+    let st = state.inner().clone();
+    let p = tokio::task::spawn_blocking(move || {
+        let (mut p, q) = st.audio.snapshot_state();
+        if let Some(ref preset_name) = payload.preset {
+            let resolved = resolve_eq_preset_alias(preset_name);
+            if let Some(meta) = builtin_preset_by_name(&resolved) {
+                st.audio.set_eq_bands(preset_normalized_array(meta));
+                p.filters.eq_preset = meta.id.to_string();
+                p.filters.eq_bands = preset_bands_vec(meta);
+            } else if let Ok(Some(custom)) = EqRepo::new(st.db.clone()).get_by_name(preset_name) {
+                st.audio.set_eq_bands(bands_vec_to_array(&custom.bands));
+                p.filters.eq_preset = custom.name;
+                p.filters.eq_bands = custom.bands;
+            }
+        } else if let Some(bands) = payload.bands {
+            st.audio.set_eq_bands(bands_vec_to_array(&bands));
+            p.filters.eq_preset = "custom".into();
+            p.filters.eq_bands = bands;
         }
-    } else if let Some(bands) = payload.bands {
-        state.audio.set_eq_bands(bands_vec_to_array(&bands));
-        p.filters.eq_preset = "custom".into();
-        p.filters.eq_bands = bands;
-    }
-    state.audio.sync_from_ui(p.clone(), q);
+        st.audio.sync_from_ui(p.clone(), q);
+        p
+    })
+    .await
+    .map_err(|e| e.to_string())?;
     emit_player(&app, &p);
-    p
+    Ok(p)
 }
 
 #[tauri::command]
-pub fn player_eq_presets_get(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
-    let mut presets: Vec<EqPresetRecord> = BUILTIN_EQ_PRESETS
-        .iter()
-        .map(|m| EqPresetRecord {
-            name: m.id.to_string(),
-            is_builtin: true,
-            bands: preset_bands_vec(m),
-        })
-        .collect();
-    let custom = EqRepo::new(state.db.clone())
-        .list()
-        .map_err(|e| e.to_string())?;
-    presets.extend(custom);
-    Ok(serde_json::json!({ "presets": presets }))
+pub async fn player_eq_presets_get(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let mut presets: Vec<EqPresetRecord> = BUILTIN_EQ_PRESETS
+            .iter()
+            .map(|m| EqPresetRecord {
+                name: m.id.to_string(),
+                is_builtin: true,
+                bands: preset_bands_vec(m),
+            })
+            .collect();
+        let custom = EqRepo::new(st.db.clone())
+            .list()
+            .map_err(|e| e.to_string())?;
+        presets.extend(custom);
+        Ok(serde_json::json!({ "presets": presets }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn player_eq_presets_create(
+pub async fn player_eq_presets_create(
     state: State<'_, AppState>,
     payload: CreateEqPresetRequest,
 ) -> Result<EqPresetRecord, String> {
-    EqRepo::new(state.db.clone())
-        .save(&payload.name, &payload.bands)
-        .map_err(|e| e.to_string())
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        EqRepo::new(st.db.clone())
+            .save(&payload.name, &payload.bands)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn player_eq_presets_delete(
+pub async fn player_eq_presets_delete(
     state: State<'_, AppState>,
     name: String,
 ) -> Result<serde_json::Value, String> {
-    EqRepo::new(state.db.clone())
-        .delete(&name)
-        .map_err(|e| e.to_string())?;
-    Ok(serde_json::json!({ "deleted": true, "name": name }))
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        EqRepo::new(st.db.clone())
+            .delete(&name)
+            .map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({ "deleted": true, "name": name }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn player_filter(
+pub async fn player_filter(
     app: AppHandle,
     state: State<'_, AppState>,
     payload: PlayerFilterRequest,
-) -> PlayerState {
+) -> Result<PlayerState, String> {
     let (mut p, q) = state.audio.snapshot_state();
     if payload.enabled {
         if !p.filters.active_presets.contains(&payload.filter) {
@@ -466,15 +502,15 @@ pub fn player_filter(
     state.audio.set_filter_presets(p.filters.active_presets.clone());
     state.audio.sync_from_ui(p.clone(), q);
     emit_player(&app, &p);
-    p
+    Ok(p)
 }
 
 #[tauri::command]
-pub fn player_timescale(
+pub async fn player_timescale(
     app: AppHandle,
     state: State<'_, AppState>,
     payload: PlayerTimescaleRequest,
-) -> PlayerState {
+) -> Result<PlayerState, String> {
     let (mut p, q) = state.audio.snapshot_state();
     let mut fx = state.prefs.get_merged().speed_fx;
     if let Some(s) = payload.speed {
@@ -491,20 +527,20 @@ pub fn player_timescale(
     });
     state.audio.sync_from_ui(p.clone(), q);
     emit_player(&app, &p);
-    p
+    Ok(p)
 }
 
 #[tauri::command]
-pub fn queue_get(state: State<'_, AppState>) -> QueueState {
-    state.audio.snapshot_state().1
+pub async fn queue_get(state: State<'_, AppState>) -> Result<QueueState, String> {
+    Ok(state.audio.snapshot_state().1)
 }
 
 #[tauri::command]
-pub fn queue_play(
+pub async fn queue_play(
     app: AppHandle,
     state: State<'_, AppState>,
     payload: QueuePlayRequest,
-) -> serde_json::Value {
+) -> Result<serde_json::Value, String> {
     let (mut p, mut q) = state.audio.snapshot_state();
     let tracks: Vec<Track> = payload.tracks.into_iter().map(ensure_queue_id).collect();
     let added_count = tracks.len();
@@ -544,15 +580,15 @@ pub fn queue_play(
     state.audio.sync_from_ui(p.clone(), q.clone());
     emit_player(&app, &p);
     emit_queue(&app, &q);
-    serde_json::json!({ "player": p, "queue": q, "addedCount": added_count })
+    Ok(serde_json::json!({ "player": p, "queue": q, "addedCount": added_count }))
 }
 
 #[tauri::command]
-pub fn queue_jump(
+pub async fn queue_jump(
     app: AppHandle,
     state: State<'_, AppState>,
     payload: QueueJumpRequest,
-) -> serde_json::Value {
+) -> Result<serde_json::Value, String> {
     let (mut p, mut q) = state.audio.snapshot_state();
     if let Some(idx) = q
         .upcoming
@@ -575,15 +611,15 @@ pub fn queue_jump(
         emit_player(&app, &p);
         emit_queue(&app, &q);
     }
-    serde_json::json!({ "player": p, "queue": q })
+    Ok(serde_json::json!({ "player": p, "queue": q }))
 }
 
 #[tauri::command]
-pub fn queue_move(
+pub async fn queue_move(
     app: AppHandle,
     state: State<'_, AppState>,
     payload: QueueMoveRequest,
-) -> QueueState {
+) -> Result<QueueState, String> {
     let (p, mut q) = state.audio.snapshot_state();
     if payload.from_index < q.upcoming.len() && payload.to_index < q.upcoming.len() {
         let item = q.upcoming.remove(payload.from_index);
@@ -591,15 +627,15 @@ pub fn queue_move(
         state.audio.sync_from_ui(p, q.clone());
         emit_queue(&app, &q);
     }
-    q
+    Ok(q)
 }
 
 #[tauri::command]
-pub fn queue_remove_item(
+pub async fn queue_remove_item(
     app: AppHandle,
     state: State<'_, AppState>,
     queue_item_id: String,
-) -> QueueState {
+) -> Result<QueueState, String> {
     let (mut p, mut q) = state.audio.snapshot_state();
     q.upcoming
         .retain(|i| i.queue_item_id.as_deref() != Some(queue_item_id.as_str()));
@@ -607,16 +643,16 @@ pub fn queue_remove_item(
     p.queue_length = q.upcoming.len();
     state.audio.sync_from_ui(p, q.clone());
     emit_queue(&app, &q);
-    q
+    Ok(q)
 }
 
 #[tauri::command]
-pub fn queue_clear(app: AppHandle, state: State<'_, AppState>) -> QueueState {
+pub async fn queue_clear(app: AppHandle, state: State<'_, AppState>) -> Result<QueueState, String> {
     let (mut p, mut q) = state.audio.snapshot_state();
     q.upcoming.clear();
     q.total_duration_ms = 0.0;
     p.queue_length = 0;
     state.audio.sync_from_ui(p, q.clone());
     emit_queue(&app, &q);
-    q
+    Ok(q)
 }

@@ -53,18 +53,27 @@ pub async fn audio_prebuffer_next(
 }
 
 #[tauri::command]
-pub fn audio_pause(state: State<'_, AppState>) {
-    state.audio.pause();
+pub async fn audio_pause(state: State<'_, AppState>) -> Result<(), String> {
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || st.audio.pause())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn audio_resume(state: State<'_, AppState>) -> Result<(), String> {
-    state.audio.resume().map_err(|e| e.to_string())
+pub async fn audio_resume(state: State<'_, AppState>) -> Result<(), String> {
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || st.audio.resume().map_err(|e| e.to_string()))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn audio_stop(state: State<'_, AppState>) {
-    state.audio.stop();
+pub async fn audio_stop(state: State<'_, AppState>) -> Result<(), String> {
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || st.audio.stop())
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -113,17 +122,31 @@ pub fn audio_set_loudness(
 }
 
 #[tauri::command]
-pub fn audio_set_output_device(state: State<'_, AppState>, device_id: String) -> Result<bool, String> {
-    state
-        .audio
-        .set_output_device(&device_id)
-        .map_err(|e| e.to_string())
+pub async fn audio_set_output_device(
+    state: State<'_, AppState>,
+    device_id: String,
+) -> Result<bool, String> {
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        st.audio
+            .set_output_device(&device_id)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn audio_list_output_devices(state: State<'_, AppState>) -> serde_json::Value {
-    let devices = state.audio.enumerate_devices();
-    serde_json::to_value(devices).unwrap_or_else(|_| serde_json::json!([]))
+pub async fn audio_list_output_devices(
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let devices = st.audio.enumerate_devices();
+        serde_json::to_value(devices).unwrap_or_else(|_| serde_json::json!([]))
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -172,7 +195,7 @@ pub fn audio_subscribe_telemetry(state: State<'_, AppState>, on_event: Channel<A
 }
 
 #[tauri::command]
-pub fn smtc_sync(
+pub async fn smtc_sync(
     state: State<'_, AppState>,
     title: Option<String>,
     artist: Option<String>,
@@ -180,7 +203,7 @@ pub fn smtc_sync(
     playback_state: String,
     position_ms: f64,
     duration_ms: f64,
-) {
+) -> Result<(), String> {
     state.smtc.sync(
         title.as_deref(),
         artist.as_deref(),
@@ -189,11 +212,13 @@ pub fn smtc_sync(
         position_ms,
         duration_ms,
     );
+    Ok(())
 }
 
 #[tauri::command]
-pub fn smtc_clear(state: State<'_, AppState>) {
+pub async fn smtc_clear(state: State<'_, AppState>) -> Result<(), String> {
     state.smtc.clear();
+    Ok(())
 }
 
 #[tauri::command]

@@ -68,6 +68,29 @@ fn main() {
         .join("Music");
     let paths = AppPaths::resolve(default_appdata_dir, default_music_dir);
     paths.ensure_dirs();
+    let crash_log_path = paths.data_dir.join("spotibai-crash.log");
+    let prev_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let ts = chrono::Utc::now().to_rfc3339();
+        let thread_name = std::thread::current()
+            .name()
+            .unwrap_or("unnamed")
+            .to_string();
+        let bt = std::backtrace::Backtrace::force_capture();
+        let entry = format!(
+            "=== PANIC {ts} [thread={thread_name}] ===\n{info}\n{bt}\n\n"
+        );
+        eprint!("{entry}");
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&crash_log_path)
+        {
+            use std::io::Write;
+            let _ = f.write_all(entry.as_bytes());
+        }
+        prev_hook(info);
+    }));
     info!(
         "Spotibai v2.1.0 (Rust/Tauri v2) booting | portable={} | workers={} | data={}",
         paths.is_portable,
@@ -147,6 +170,9 @@ fn main() {
         last_material_key: Arc::new(Mutex::new(String::new())),
         suspend_epoch: Arc::new(AtomicU64::new(0)),
         material_epoch: Arc::new(AtomicU64::new(0)),
+        focus_epoch: Arc::new(AtomicU64::new(0)),
+        splash_shown_at: Arc::new(Mutex::new(None)),
+        mini_ready_shown: Arc::new(AtomicBool::new(false)),
     };
 
     let state_for_protocol = state.clone();
@@ -164,8 +190,11 @@ fn main() {
         .register_asynchronous_uri_scheme_protocol("spotibai", move |_ctx, req, responder| {
             let st = state_for_protocol.clone();
             let uri = req.uri().clone();
-            let resp = crate::protocol::handle_protocol_request(&st, &uri);
-            responder.respond(resp);
+            let rt_handle = st.runtime_handle.clone();
+            rt_handle.spawn_blocking(move || {
+                let resp = crate::protocol::handle_protocol_request(&st, &uri);
+                responder.respond(resp);
+            });
         })
         .invoke_handler(tauri::generate_handler![
             // Window / Splash / Mini / Efficiency / Tray
@@ -186,6 +215,7 @@ fn main() {
             commands::window::efficiency_set_mode,
             commands::window::tray_update_state,
             commands::window::app_reveal_main,
+            commands::window::app_surface_ready,
             // Prefs / Backgrounds / Backend
             commands::prefs::prefs_get,
             commands::prefs::prefs_set,
@@ -380,19 +410,14 @@ fn main() {
             // Build system tray
             let _ = build_tray(&handle, st.clone());
 
-            // 120 ms anti-flicker splash floor (Phase 2.3 tuned for < 350 ms cold startup)
+            // Failsafe reveal task: normal startup reveals via `app_surface_ready("main")` once
+            // React + initial theme have actually painted (zero white box flash).
             let h_reveal = handle.clone();
             let st_reveal = st.clone();
             st.runtime_handle.spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-                let _ = h_reveal.emit("backend:status", st_reveal.engine_status.read().clone());
-                if !st_reveal.main_ready_revealed.swap(true, Ordering::SeqCst) {
-                    let h2 = h_reveal.clone();
-                    let st2 = st_reveal.clone();
-                    let _ = h_reveal.run_on_main_thread(move || {
-                        crate::windows::destroy_splash_window(&h2);
-                        crate::commands::window::restore_main_window(&h2, &st2);
-                    });
+                tokio::time::sleep(std::time::Duration::from_millis(3000)).await;
+                if !st_reveal.main_ready_revealed.load(Ordering::SeqCst) {
+                    crate::commands::window::reveal_main_now(&h_reveal, &st_reveal);
                 }
 
                 // Benchmark helper: allows measuring non-CDP TrySuspend() cleanly without DevTools attached

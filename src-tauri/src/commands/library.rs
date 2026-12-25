@@ -72,80 +72,117 @@ fn emit_library_update(app: &AppHandle, kind: &str) {
 }
 
 #[tauri::command]
-pub fn history_get(
+pub async fn history_get(
     state: State<'_, AppState>,
     limit: Option<usize>,
     unique: Option<bool>,
 ) -> Result<serde_json::Value, String> {
-    let repo = HistoryRepo::new(state.db.clone());
-    let items = repo
-        .list_recent(limit.unwrap_or(30).clamp(1, 200), unique.unwrap_or(true))
-        .map_err(|e| e.to_string())?;
-    Ok(serde_json::json!({ "items": items }))
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let repo = HistoryRepo::new(st.db.clone());
+        let items = repo
+            .list_recent(limit.unwrap_or(30).clamp(1, 200), unique.unwrap_or(true))
+            .map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({ "items": items }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn history_record(
+pub async fn history_record(
     app: AppHandle,
     state: State<'_, AppState>,
     payload: RecordHistoryBody,
 ) -> Result<serde_json::Value, String> {
-    let repo = HistoryRepo::new(state.db.clone());
-    let origin = payload.origin.as_deref().unwrap_or("re-zero-local");
-    repo.record_play(payload.guild_id.as_deref(), &payload.track, origin)
-        .map_err(|e| e.to_string())?;
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let repo = HistoryRepo::new(st.db.clone());
+        let origin = payload.origin.as_deref().unwrap_or("re-zero-local");
+        repo.record_play(payload.guild_id.as_deref(), &payload.track, origin)
+            .map_err(|e| e.to_string())?;
+        Ok::<_, String>(())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     emit_library_update(&app, "history");
     Ok(serde_json::json!({ "ok": true }))
 }
 
 #[tauri::command]
-pub fn history_commit(
+pub async fn history_commit(
     app: AppHandle,
     state: State<'_, AppState>,
     payload: ListeningCommitRequest,
 ) -> Result<serde_json::Value, String> {
-    let repo = HistoryRepo::new(state.db.clone());
-    repo.commit_listening_session(&payload)
-        .map_err(|e| e.to_string())?;
-    if payload.counted_play {
+    let counted = payload.counted_play;
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let repo = HistoryRepo::new(st.db.clone());
+        repo.commit_listening_session(&payload)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    if counted {
         emit_library_update(&app, "history");
     }
     Ok(serde_json::json!({ "ok": true }))
 }
 
 #[tauri::command]
-pub fn history_clear(app: AppHandle, state: State<'_, AppState>) -> Result<serde_json::Value, String> {
-    let repo = HistoryRepo::new(state.db.clone());
-    let deleted = repo.clear_all().map_err(|e| e.to_string())?;
+pub async fn history_clear(app: AppHandle, state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let st = state.inner().clone();
+    let deleted = tokio::task::spawn_blocking(move || {
+        let repo = HistoryRepo::new(st.db.clone());
+        repo.clear_all().map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     emit_library_update(&app, "history");
     Ok(serde_json::json!({ "cleared": true, "deletedCount": deleted }))
 }
 
 #[tauri::command]
-pub fn stats_get(
+pub async fn stats_get(
     state: State<'_, AppState>,
     top_limit: Option<usize>,
 ) -> Result<spotibai_core::ListeningStats, String> {
-    let repo = HistoryRepo::new(state.db.clone());
-    repo.get_stats(top_limit.unwrap_or(10).clamp(1, 50))
-        .map_err(|e| e.to_string())
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let repo = HistoryRepo::new(st.db.clone());
+        repo.get_stats(top_limit.unwrap_or(10).clamp(1, 50))
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn favorites_get(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
-    let repo = FavoritesRepo::new(state.db.clone());
-    let items = repo.list().map_err(|e| e.to_string())?;
-    Ok(serde_json::json!({ "items": items }))
+pub async fn favorites_get(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let repo = FavoritesRepo::new(st.db.clone());
+        let items = repo.list().map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({ "items": items }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn favorites_toggle(
+pub async fn favorites_toggle(
     app: AppHandle,
     state: State<'_, AppState>,
     payload: FavoriteToggleRequest,
 ) -> Result<serde_json::Value, String> {
-    let repo = FavoritesRepo::new(state.db.clone());
-    let (favorited, item) = repo.toggle(&payload.track).map_err(|e| e.to_string())?;
+    let st = state.inner().clone();
+    let (favorited, item) = tokio::task::spawn_blocking(move || {
+        let repo = FavoritesRepo::new(st.db.clone());
+        repo.toggle(&payload.track).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     emit_library_update(&app, "favorites");
     Ok(serde_json::json!({
         "isFavorited": favorited,
@@ -154,150 +191,192 @@ pub fn favorites_toggle(
 }
 
 #[tauri::command]
-pub fn playlists_get(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
-    let repo = PlaylistsRepo::new(state.db.clone());
-    let playlists = repo.list_summaries().map_err(|e| e.to_string())?;
-    Ok(serde_json::json!({ "playlists": playlists }))
+pub async fn playlists_get(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let repo = PlaylistsRepo::new(st.db.clone());
+        let playlists = repo.list_summaries().map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({ "playlists": playlists }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn playlists_create(
+pub async fn playlists_create(
     app: AppHandle,
     state: State<'_, AppState>,
     payload: CreatePlaylistRequest,
 ) -> Result<spotibai_core::Playlist, String> {
-    let repo = PlaylistsRepo::new(state.db.clone());
-    let pl = repo
-        .create(&payload.name, payload.description.as_deref(), payload.cover_url.as_deref(), None)
-        .map_err(|e| e.to_string())?;
+    let st = state.inner().clone();
+    let pl = tokio::task::spawn_blocking(move || {
+        let repo = PlaylistsRepo::new(st.db.clone());
+        repo.create(&payload.name, payload.description.as_deref(), payload.cover_url.as_deref(), None)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     emit_library_update(&app, "playlists");
     Ok(pl)
 }
 
 #[tauri::command]
-pub fn playlists_get_by_id(
+pub async fn playlists_get_by_id(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<spotibai_core::Playlist, String> {
-    let repo = PlaylistsRepo::new(state.db.clone());
-    repo.get_by_id(&id)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("Playlist '{id}' not found"))
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let repo = PlaylistsRepo::new(st.db.clone());
+        repo.get_by_id(&id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Playlist '{id}' not found"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn playlists_update(
+pub async fn playlists_update(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
     payload: UpdatePlaylistRequest,
 ) -> Result<spotibai_core::PlaylistSummary, String> {
-    let repo = PlaylistsRepo::new(state.db.clone());
-    let desc = payload.description.as_ref().map(|o| o.as_deref());
-    let summary = repo
-        .update(&id, payload.name.as_deref(), desc)
-        .map_err(|e| e.to_string())?;
+    let st = state.inner().clone();
+    let summary = tokio::task::spawn_blocking(move || {
+        let repo = PlaylistsRepo::new(st.db.clone());
+        let desc = payload.description.as_ref().map(|o| o.as_deref());
+        repo.update(&id, payload.name.as_deref(), desc)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     emit_library_update(&app, "playlists");
     Ok(summary)
 }
 
 #[tauri::command]
-pub fn playlists_delete(
+pub async fn playlists_delete(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
 ) -> Result<serde_json::Value, String> {
-    let repo = PlaylistsRepo::new(state.db.clone());
-    repo.delete(&id).map_err(|e| e.to_string())?;
+    let st = state.inner().clone();
+    let id_c = id.clone();
+    tokio::task::spawn_blocking(move || {
+        let repo = PlaylistsRepo::new(st.db.clone());
+        repo.delete(&id_c).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     emit_library_update(&app, "playlists");
     Ok(serde_json::json!({ "deleted": true, "id": id }))
 }
 
 #[tauri::command]
-pub fn playlists_add_tracks(
+pub async fn playlists_add_tracks(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
     payload: AddPlaylistTracksRequest,
 ) -> Result<spotibai_core::Playlist, String> {
-    let repo = PlaylistsRepo::new(state.db.clone());
-    let pl = repo
-        .add_tracks(&id, &payload.tracks)
-        .map_err(|e| e.to_string())?;
+    let st = state.inner().clone();
+    let pl = tokio::task::spawn_blocking(move || {
+        let repo = PlaylistsRepo::new(st.db.clone());
+        repo.add_tracks(&id, &payload.tracks)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     emit_library_update(&app, "playlists");
     Ok(pl)
 }
 
 #[tauri::command]
-pub fn playlists_reorder_tracks(
+pub async fn playlists_reorder_tracks(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
     payload: ReorderPlaylistTracksRequest,
 ) -> Result<spotibai_core::Playlist, String> {
-    let repo = PlaylistsRepo::new(state.db.clone());
-    let pl = repo
-        .reorder_track(&id, payload.from_index, payload.to_index)
-        .map_err(|e| e.to_string())?;
+    let st = state.inner().clone();
+    let pl = tokio::task::spawn_blocking(move || {
+        let repo = PlaylistsRepo::new(st.db.clone());
+        repo.reorder_track(&id, payload.from_index, payload.to_index)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     emit_library_update(&app, "playlists");
     Ok(pl)
 }
 
 #[tauri::command]
-pub fn playlists_remove_track(
+pub async fn playlists_remove_track(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
     entry_id: String,
 ) -> Result<spotibai_core::Playlist, String> {
-    let repo = PlaylistsRepo::new(state.db.clone());
-    let pl = repo
-        .remove_track(&id, &entry_id)
-        .map_err(|e| e.to_string())?;
+    let st = state.inner().clone();
+    let pl = tokio::task::spawn_blocking(move || {
+        let repo = PlaylistsRepo::new(st.db.clone());
+        repo.remove_track(&id, &entry_id)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     emit_library_update(&app, "playlists");
     Ok(pl)
 }
 
 #[tauri::command]
-pub fn playlists_play(
+pub async fn playlists_play(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
     payload: Option<PlayPlaylistRequest>,
 ) -> Result<serde_json::Value, String> {
-    let repo = PlaylistsRepo::new(state.db.clone());
-    let pl = repo
-        .get_by_id(&id)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("Playlist '{id}' not found"))?;
-    let mut tracks: Vec<Track> = pl
-        .tracks
-        .into_iter()
-        .map(|mut pt| {
-            pt.track.queue_item_id = Some(uuid::Uuid::new_v4().to_string());
-            pt.track
-        })
-        .collect();
-    if tracks.is_empty() {
-        return Err("Playlist is empty".into());
-    }
-    let start_idx = payload
-        .as_ref()
-        .and_then(|p| p.start_index)
-        .unwrap_or(0)
-        .min(tracks.len() - 1);
-    let prev: Vec<Track> = tracks.drain(0..start_idx).collect();
-    let current = tracks.remove(0);
-    let (mut p, mut q) = state.audio.snapshot_state();
-    p.current_track = Some(current.clone());
-    p.position_ms = 0.0;
-    p.status = PlaybackStatus::Buffering;
-    q.current = Some(current);
-    q.upcoming = tracks;
-    q.previous = prev;
-    q.total_duration_ms = q.upcoming.iter().map(|t| t.duration_ms).sum();
-    p.queue_length = q.upcoming.len();
-    state.audio.sync_from_ui(p.clone(), q.clone());
+    let st = state.inner().clone();
+    let (p, q) = tokio::task::spawn_blocking(move || {
+        let repo = PlaylistsRepo::new(st.db.clone());
+        let pl = repo
+            .get_by_id(&id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("Playlist '{id}' not found"))?;
+        let mut tracks: Vec<Track> = pl
+            .tracks
+            .into_iter()
+            .map(|mut pt| {
+                pt.track.queue_item_id = Some(uuid::Uuid::new_v4().to_string());
+                pt.track
+            })
+            .collect();
+        if tracks.is_empty() {
+            return Err("Playlist is empty".into());
+        }
+        let start_idx = payload
+            .as_ref()
+            .and_then(|p| p.start_index)
+            .unwrap_or(0)
+            .min(tracks.len() - 1);
+        let prev: Vec<Track> = tracks.drain(0..start_idx).collect();
+        let current = tracks.remove(0);
+        let (mut p, mut q) = st.audio.snapshot_state();
+        p.current_track = Some(current.clone());
+        p.position_ms = 0.0;
+        p.status = PlaybackStatus::Buffering;
+        q.current = Some(current);
+        q.upcoming = tracks;
+        q.previous = prev;
+        q.total_duration_ms = q.upcoming.iter().map(|t| t.duration_ms).sum();
+        p.queue_length = q.upcoming.len();
+        st.audio.sync_from_ui(p.clone(), q.clone());
+        Ok::<_, String>((p, q))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     let _ = app.emit_to("main", "player:update", &p);
     let _ = app.emit_to("main", "queue:update", &q);
     Ok(serde_json::json!({ "player": p, "queue": q }))
@@ -426,16 +505,20 @@ pub async fn discovery_related(
 }
 
 #[tauri::command]
-pub fn discovery_dismiss(
+pub async fn discovery_dismiss(
     state: State<'_, AppState>,
     track_identifier: String,
 ) -> Result<serde_json::Value, String> {
-    state
-        .sources
-        .discovery
-        .dismiss_track(&track_identifier)
-        .map_err(|e| e.to_string())?;
-    Ok(serde_json::json!({ "dismissed": true }))
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        st.sources
+            .discovery
+            .dismiss_track(&track_identifier)
+            .map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({ "dismissed": true }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -454,51 +537,76 @@ pub async fn artist_get_profile(
 }
 
 #[tauri::command]
-pub fn search_history_get(
+pub async fn search_history_get(
     state: State<'_, AppState>,
     limit: Option<usize>,
 ) -> Result<serde_json::Value, String> {
-    let repo = SearchHistoryRepo::new(state.db.clone());
-    let items = repo
-        .list(limit.unwrap_or(12).clamp(1, 50))
-        .map_err(|e| e.to_string())?;
-    Ok(serde_json::json!({ "items": items }))
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let repo = SearchHistoryRepo::new(st.db.clone());
+        let items = repo
+            .list(limit.unwrap_or(12).clamp(1, 50))
+            .map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({ "items": items }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn search_history_record(
+pub async fn search_history_record(
     state: State<'_, AppState>,
     query: String,
     source: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    let repo = SearchHistoryRepo::new(state.db.clone());
-    let item = repo
-        .record(&query, source.as_deref().unwrap_or("all"))
-        .map_err(|e| e.to_string())?;
-    Ok(serde_json::json!({ "item": item }))
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let repo = SearchHistoryRepo::new(st.db.clone());
+        let item = repo
+            .record(&query, source.as_deref().unwrap_or("all"))
+            .map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({ "item": item }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn search_history_clear(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
-    let repo = SearchHistoryRepo::new(state.db.clone());
-    let deleted = repo.clear().map_err(|e| e.to_string())?;
-    Ok(serde_json::json!({ "cleared": true, "deletedCount": deleted }))
+pub async fn search_history_clear(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let repo = SearchHistoryRepo::new(st.db.clone());
+        let deleted = repo.clear().map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({ "cleared": true, "deletedCount": deleted }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn session_get(state: State<'_, AppState>) -> Result<Option<spotibai_core::PlaybackSession>, String> {
-    let repo = SessionRepo::new(state.db.clone());
-    repo.get().map_err(|e| e.to_string())
+pub async fn session_get(state: State<'_, AppState>) -> Result<Option<spotibai_core::PlaybackSession>, String> {
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let repo = SessionRepo::new(st.db.clone());
+        repo.get().map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn session_save(
+pub async fn session_save(
     state: State<'_, AppState>,
     session: spotibai_core::PlaybackSession,
 ) -> Result<serde_json::Value, String> {
-    let repo = SessionRepo::new(state.db.clone());
-    repo.save(&session).map_err(|e| e.to_string())?;
-    Ok(serde_json::json!({ "saved": true }))
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let repo = SessionRepo::new(st.db.clone());
+        repo.save(&session).map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({ "saved": true }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[allow(dead_code)]

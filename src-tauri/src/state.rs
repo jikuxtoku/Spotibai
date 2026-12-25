@@ -1,5 +1,6 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 use parking_lot::{Mutex, RwLock};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager};
@@ -38,8 +39,11 @@ pub struct AppState {
     pub main_suspended: Arc<AtomicBool>,
     pub main_ready_revealed: Arc<AtomicBool>,
     pub last_material_key: Arc<Mutex<String>>,
-    pub suspend_epoch: Arc<std::sync::atomic::AtomicU64>,
-    pub material_epoch: Arc<std::sync::atomic::AtomicU64>,
+    pub suspend_epoch: Arc<AtomicU64>,
+    pub material_epoch: Arc<AtomicU64>,
+    pub focus_epoch: Arc<AtomicU64>,
+    pub splash_shown_at: Arc<Mutex<Option<Instant>>>,
+    pub mini_ready_shown: Arc<AtomicBool>,
 }
 
 impl AppState {
@@ -112,6 +116,20 @@ impl AppState {
         }
     }
 
+    pub fn emit_efficiency_snapshot(&self, app: &AppHandle) {
+        let vis = self.window_visible.load(Ordering::Relaxed);
+        let foc = self.window_focused.load(Ordering::Relaxed);
+        let mode = self.prefs.get_merged().efficiency_mode;
+        let next = evaluate_efficiency(mode, vis, foc);
+        *self.efficiency_state.write() = next.clone();
+        let hard_freeze = !next.window_visible || !next.window_focused || next.fullscreen_game;
+        self.sources.media_cache.set_background_throttle(next.active || hard_freeze);
+        let _ = app.emit_to("main", "efficiency:state-changed", &next);
+        let _ = app.emit_to("mini", "efficiency:state-changed", &next);
+        let _ = app.emit_to("main", "window:power-state-changed", hard_freeze);
+        let _ = app.emit_to("main", "window:visibility-changed", vis);
+    }
+
     pub fn apply_material_now(&self, app: &AppHandle, theme: ThemeMode, use_glass: bool) {
         let Some(win) = app.get_webview_window("main") else { return };
         let key = format!("main|{}|{}", theme.as_str(), if use_glass { "glass" } else { "solid" });
@@ -122,6 +140,8 @@ impl AppState {
             }
             *lk = key;
         }
+        let bg = crate::windows::theme_bg_color(theme, use_glass);
+        let _ = win.set_background_color(Some(bg));
         #[cfg(windows)]
         if let Ok(hwnd) = win.hwnd() {
             let h = hwnd.0 as isize;

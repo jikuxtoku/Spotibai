@@ -170,6 +170,66 @@ function installFramelessDragDelegation(): void {
 }
 
 let bridgeInstalled = false;
+let prefsHydratedResolve: (() => void) | null = null;
+const prefsHydratedPromise = new Promise<void>((resolve) => {
+  prefsHydratedResolve = resolve;
+});
+
+function markPrefsHydrated(): void {
+  if (prefsHydratedResolve) {
+    const fn = prefsHydratedResolve;
+    prefsHydratedResolve = null;
+    fn();
+  }
+}
+
+function notifySurfaceReadyWhenPainted(): void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  const params = new URLSearchParams(window.location.search);
+  const surface = params.get('mode') || 'main';
+  let notified = false;
+  const sendReady = () => {
+    if (notified) return;
+    notified = true;
+    void invoke<void>('app_surface_ready', { surface }).catch(() => undefined);
+  };
+
+  const waitFramesThenSend = () => {
+    requestAnimationFrame(() => {
+      requestAnimationFrame(sendReady);
+    });
+  };
+
+  const waitForRoot = (maxMs: number, extra?: Promise<void>) => {
+    const start = performance.now();
+    const check = () => {
+      const root = document.getElementById('root');
+      if (root && root.childElementCount > 0) {
+        if (extra) {
+          const timeout = new Promise<void>((r) => window.setTimeout(r, 900));
+          void Promise.race([extra, timeout]).then(waitFramesThenSend);
+        } else {
+          waitFramesThenSend();
+        }
+        return;
+      }
+      if (performance.now() - start >= maxMs) {
+        sendReady();
+        return;
+      }
+      requestAnimationFrame(check);
+    };
+    check();
+  };
+
+  if (surface === 'splash' || surface === 'mini') {
+    waitForRoot(600);
+    window.setTimeout(sendReady, 700);
+  } else {
+    waitForRoot(1800, prefsHydratedPromise);
+    window.setTimeout(sendReady, 2200);
+  }
+}
 
 export function installTauriBridge(): void {
   if (bridgeInstalled || !isTauriRuntime()) return;
@@ -194,7 +254,13 @@ export function installTauriBridge(): void {
       onBeforeQuit: (cb) => subscribeEvent<void>('app:before-quit', cb),
     },
     preferences: {
-      get: () => invoke<DesktopPreferences>('prefs_get'),
+      get: async () => {
+        try {
+          return await invoke<DesktopPreferences>('prefs_get');
+        } finally {
+          markPrefsHydrated();
+        }
+      },
       set: (patch) => invoke<DesktopPreferences>('prefs_set', { patch }),
     },
     efficiency: {
@@ -324,4 +390,5 @@ export function installTauriBridge(): void {
   window.reZero = api;
   installFramelessDragDelegation();
   installWasapiMediaDevicesShim();
+  notifySurfaceReadyWhenPainted();
 }

@@ -38,8 +38,6 @@ pub mod imp {
 
         // Uses window-vibrancy 0.8.1 matching Tauri's HWND wrapper
         let rwh = raw_hwnd(hwnd);
-        let _ = window_vibrancy::clear_acrylic(&rwh);
-        let _ = window_vibrancy::clear_mica(&rwh);
         if use_glass {
             let tint = if theme.is_dark() {
                 Some((18, 18, 22, 160))
@@ -47,6 +45,9 @@ pub mod imp {
                 Some((244, 244, 248, 180))
             };
             let _ = window_vibrancy::apply_acrylic(&rwh, tint);
+        } else {
+            let _ = window_vibrancy::clear_acrylic(&rwh);
+            let _ = window_vibrancy::clear_mica(&rwh);
         }
     }
 

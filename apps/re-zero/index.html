@@ -8,6 +8,32 @@
       content="default-src 'self' http://ipc.localhost http://spotibai.localhost spotibai: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*; img-src 'self' http://spotibai.localhost spotibai: data: blob: https: http:; connect-src 'self' ipc: http://ipc.localhost http://spotibai.localhost spotibai: https: http:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self' 'unsafe-inline' blob:; worker-src 'self' blob:;"
     />
     <title>Spotibai</title>
+    <style>
+      html, body, #root {
+        background-color: transparent;
+      }
+    </style>
+    <script>
+      (function () {
+        var params = new URLSearchParams(window.location.search);
+        var mode = params.get('mode') || window.__SPOTIBAI_SURFACE__ || 'main';
+        var theme = params.get('theme') || window.__SPOTIBAI_INITIAL_THEME__ || 'glass-dark';
+        var root = document.documentElement;
+        if (mode !== 'main') {
+          root.setAttribute('data-surface-mode', mode);
+        }
+        root.setAttribute('data-theme', theme);
+        var isDark = theme === 'dark' || theme === 'glass-dark';
+        root.classList.toggle('dark', isDark);
+        var bg =
+          mode !== 'main' || theme === 'glass-dark' || theme === 'glass-light'
+            ? 'transparent'
+            : isDark
+              ? '#101012'
+              : '#EAEAEA';
+        root.style.backgroundColor = bg;
+      })();
+    </script>
   </head>
   <body class="overflow-hidden select-none antialiased">
     <div id="root"></div>

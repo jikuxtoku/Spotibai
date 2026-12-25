@@ -94,31 +94,35 @@ async function main(): Promise<void> {
           .find((b) => (b.textContent || '').trim() === 'Settings')
           ?.click();
       });
-      await mainPage.waitForTimeout(260);
+      await mainPage.waitForTimeout(550);
       await mainPage.evaluate(() => {
         Array.from(document.querySelectorAll('button'))
           .find((b) => (b.textContent || '').trim() === 'Appearance')
           ?.click();
       });
-      await mainPage.waitForTimeout(220);
+      await mainPage.waitForTimeout(550);
       await mainPage.evaluate((lbl) => {
-        const hit = Array.from(document.querySelectorAll('button')).find((b) =>
-          (b.textContent || '').includes(lbl),
-        );
+        const hit = Array.from(document.querySelectorAll('button')).find((b) => {
+          const txt = (b.textContent || '').trim();
+          return txt === lbl || txt.startsWith(lbl);
+        });
         hit?.click();
       }, t.label);
-      await mainPage.waitForTimeout(350);
+      await mainPage.waitForTimeout(600);
       const activeTheme = await mainPage.evaluate(() => document.documentElement.getAttribute('data-theme'));
       if (activeTheme !== t.id) {
-        await mainPage.evaluate((id) => document.documentElement.setAttribute('data-theme', id), t.id);
-        await mainPage.waitForTimeout(250);
+        await mainPage.evaluate((id) => {
+          document.documentElement.setAttribute('data-theme', id);
+          document.documentElement.classList.toggle('dark', id === 'dark' || id === 'glass-dark');
+        }, t.id);
+        await mainPage.waitForTimeout(450);
       }
       await mainPage.evaluate(() => {
         Array.from(document.querySelectorAll('button'))
           .find((b) => (b.textContent || '').trim() === 'Home')
           ?.click();
       });
-      await mainPage.waitForTimeout(420);
+      await mainPage.waitForTimeout(700);
       await mainPage.screenshot({ path: path.join(outDir, `home-${t.id}.png`) });
     }
 

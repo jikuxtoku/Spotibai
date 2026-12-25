@@ -67,8 +67,12 @@ pub fn build_tray(app: &AppHandle, state: AppState) -> Result<(), Box<dyn std::e
                     let _ = app.emit_to("main", "tray:action", id);
                 }
                 "toggle-mini" => {
-                    let next_mini = !state_for_menu.is_mini_mode();
-                    let _ = crate::commands::window::set_mini_mode_inner(app, &state_for_menu, next_mini);
+                    let app_c = app.clone();
+                    let st_c = state_for_menu.clone();
+                    state_for_menu.runtime_handle.spawn(async move {
+                        let next_mini = !st_c.is_mini_mode();
+                        let _ = crate::commands::window::set_mini_mode_inner(&app_c, &st_c, next_mini);
+                    });
                 }
                 "eff-off" | "eff-auto" | "eff-on" => {
                     let mode = match id {
@@ -76,19 +80,37 @@ pub fn build_tray(app: &AppHandle, state: AppState) -> Result<(), Box<dyn std::e
                         "eff-on" => EfficiencyMode::On,
                         _ => EfficiencyMode::Auto,
                     };
-                    state_for_menu.set_efficiency_mode(app, mode);
+                    let app_c = app.clone();
+                    let st_c = state_for_menu.clone();
+                    state_for_menu.runtime_handle.spawn(async move {
+                        st_c.set_efficiency_mode(&app_c, mode);
+                    });
                 }
                 "show-hide" => {
-                    if let Some(win) = app.get_webview_window("main") {
-                        if win.is_visible().unwrap_or(false) {
-                            let _ = win.hide();
-                        } else {
-                            crate::commands::window::restore_main_window(app, &state_for_menu);
+                    let app_c = app.clone();
+                    let st_c = state_for_menu.clone();
+                    state_for_menu.runtime_handle.spawn(async move {
+                        if let Some(win) = app_c.get_webview_window("main") {
+                            if win.is_visible().unwrap_or(false) {
+                                let _ = win.hide();
+                                st_c.window_visible.store(false, std::sync::atomic::Ordering::Relaxed);
+                                st_c.window_focused.store(false, std::sync::atomic::Ordering::Relaxed);
+                                let _ = win.emit("window:visibility-changed", false);
+                                let mode = st_c.prefs.get_merged().efficiency_mode;
+                                st_c.recompute_efficiency(&app_c, mode);
+                                crate::windows::schedule_main_webview_suspend(&app_c, &st_c, 2500);
+                            } else {
+                                crate::commands::window::restore_main_window(&app_c, &st_c);
+                            }
                         }
-                    }
+                    });
                 }
                 "quit" => {
-                    state_for_menu.begin_quit(app);
+                    let app_c = app.clone();
+                    let st_c = state_for_menu.clone();
+                    state_for_menu.runtime_handle.spawn(async move {
+                        st_c.begin_quit(&app_c);
+                    });
                 }
                 _ => {}
             }
@@ -100,7 +122,11 @@ pub fn build_tray(app: &AppHandle, state: AppState) -> Result<(), Box<dyn std::e
                 ..
             } = event
             {
-                crate::commands::window::restore_main_window(tray.app_handle(), &state);
+                let app_c = tray.app_handle().clone();
+                let st_c = state.clone();
+                state.runtime_handle.spawn(async move {
+                    crate::commands::window::restore_main_window(&app_c, &st_c);
+                });
             }
         })
         .build(app)?;

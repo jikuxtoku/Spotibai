@@ -7,42 +7,49 @@ use spotibai_platform_win::HotkeyRegisterResult;
 use crate::state::AppState;
 
 #[tauri::command]
-pub fn hotkeys_register(
+pub async fn hotkeys_register(
     state: State<'_, AppState>,
     config: HotkeysConfig,
     enabled: bool,
-) -> HotkeyRegisterResult {
-    state.hotkeys.register(&config, enabled)
+) -> Result<HotkeyRegisterResult, String> {
+    let hk = state.hotkeys.clone();
+    tokio::task::spawn_blocking(move || hk.register(&config, enabled))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn pick_music_folder(app: AppHandle) -> Option<String> {
-    app.dialog()
-        .file()
-        .blocking_pick_folder()
-        .and_then(|p| p.into_path().ok())
-        .map(|p| p.to_string_lossy().to_string())
+pub async fn pick_music_folder(app: AppHandle) -> Result<Option<String>, String> {
+    tokio::task::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .blocking_pick_folder()
+            .and_then(|p| p.into_path().ok())
+            .map(|p| p.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn get_default_music_dir(state: State<'_, AppState>) -> String {
-    state.paths.default_music_dir.to_string_lossy().to_string()
+pub async fn get_default_music_dir(state: State<'_, AppState>) -> Result<String, String> {
+    Ok(state.paths.default_music_dir.to_string_lossy().to_string())
 }
 
 #[tauri::command]
-pub fn open_external(app: AppHandle, url: String) -> bool {
+pub async fn open_external(app: AppHandle, url: String) -> Result<bool, String> {
     if !url.starts_with("https://") && !url.starts_with("http://") {
-        return false;
+        return Ok(false);
     }
     #[allow(deprecated)]
-    app.shell().open(&url, None).is_ok()
+    Ok(app.shell().open(&url, None).is_ok())
 }
 
 #[tauri::command]
-pub fn open_cache_folder(app: AppHandle, state: State<'_, AppState>) -> bool {
+pub async fn open_cache_folder(app: AppHandle, state: State<'_, AppState>) -> Result<bool, String> {
     let path = state.paths.media_cache_dir.to_string_lossy().to_string();
     #[allow(deprecated)]
-    app.shell().open(&path, None).is_ok()
+    Ok(app.shell().open(&path, None).is_ok())
 }
 
 #[tauri::command]

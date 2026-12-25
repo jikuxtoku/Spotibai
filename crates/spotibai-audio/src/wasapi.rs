@@ -182,15 +182,24 @@ mod imp {
                 let notifier: IMMNotificationClient = DeviceChangeNotifier { callback: on_device_event }.into();
                 let _ = enumerator.RegisterEndpointNotificationCallback(&notifier);
 
-                let device: IMMDevice = if req_id != "default" && !req_id.is_empty() {
+                let device_res: windows::core::Result<IMMDevice> = if req_id != "default" && !req_id.is_empty() {
                     let wide: Vec<u16> = req_id.encode_utf16().chain(Some(0)).collect();
                     enumerator
                         .GetDevice(PCWSTR(wide.as_ptr()))
                         .or_else(|_| enumerator.GetDefaultAudioEndpoint(eRender, eConsole))
                 } else {
                     enumerator.GetDefaultAudioEndpoint(eRender, eConsole)
-                }
-                .unwrap();
+                };
+                let device: IMMDevice = match device_res {
+                    Ok(d) => d,
+                    Err(e) => {
+                        warn!("GetDefaultAudioEndpoint failed: {e}");
+                        let _ = enumerator.UnregisterEndpointNotificationCallback(&notifier);
+                        if let Some(h) = mmcss_handle { let _ = AvRevertMmThreadCharacteristics(h); }
+                        CoUninitialize();
+                        return;
+                    }
+                };
 
                 let audio_client: IAudioClient = match device.Activate(CLSCTX_ALL, None) {
                     Ok(c) => c,
@@ -226,10 +235,29 @@ mod imp {
                     return;
                 }
 
-                let event: HANDLE = CreateEventW(None, false, false, None).unwrap();
+                let event: HANDLE = match CreateEventW(None, false, false, None) {
+                    Ok(ev) => ev,
+                    Err(e) => {
+                        warn!("CreateEventW failed: {e}");
+                        let _ = enumerator.UnregisterEndpointNotificationCallback(&notifier);
+                        if let Some(h) = mmcss_handle { let _ = AvRevertMmThreadCharacteristics(h); }
+                        CoUninitialize();
+                        return;
+                    }
+                };
                 let _ = audio_client.SetEventHandle(event);
                 let buffer_frames = audio_client.GetBufferSize().unwrap_or(1440);
-                let render_client: IAudioRenderClient = audio_client.GetService().unwrap();
+                let render_client: IAudioRenderClient = match audio_client.GetService() {
+                    Ok(rc) => rc,
+                    Err(e) => {
+                        warn!("IAudioRenderClient GetService failed: {e}");
+                        let _ = CloseHandle(event);
+                        let _ = enumerator.UnregisterEndpointNotificationCallback(&notifier);
+                        if let Some(h) = mmcss_handle { let _ = AvRevertMmThreadCharacteristics(h); }
+                        CoUninitialize();
+                        return;
+                    }
+                };
 
                 // Zero initial buffer before Start()
                 if let Ok(ptr) = render_client.GetBuffer(buffer_frames) {

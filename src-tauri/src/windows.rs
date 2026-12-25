@@ -1,10 +1,21 @@
 use std::sync::atomic::Ordering;
+use tauri::window::Color;
 use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
 };
 use spotibai_core::ThemeMode;
 use crate::state::AppState;
+
+pub fn theme_bg_color(theme: ThemeMode, use_glass: bool) -> Color {
+    if use_glass {
+        Color(0, 0, 0, 0)
+    } else if theme.is_dark() {
+        Color(16, 16, 18, 255)
+    } else {
+        Color(234, 234, 234, 255)
+    }
+}
 
 /// Identical WebView2 flags across ALL windows (Splash, Main, Mini) so they share a single
 /// `CoreWebView2Environment` (one browser + GPU process, zero duplicates).
@@ -27,12 +38,35 @@ pub fn is_stress_mode() -> bool {
         || std::env::args().any(|a| a == "--stress-mode")
 }
 
-fn init_script() -> String {
-    if is_stress_mode() {
-        "window.__SPOTIBAI_STRESS_MODE__ = true;".to_string()
+fn init_script(surface: &str, theme: ThemeMode) -> String {
+    let stress = if is_stress_mode() { "true" } else { "false" };
+    let theme_str = theme.as_str();
+    let is_dark = if theme.is_dark() { "true" } else { "false" };
+    let bg = if surface != "main" || theme.is_glass() {
+        "transparent"
+    } else if theme.is_dark() {
+        "#101012"
     } else {
-        "window.__SPOTIBAI_STRESS_MODE__ = false;".to_string()
-    }
+        "#EAEAEA"
+    };
+    format!(
+        r#"(function(){{
+  window.__SPOTIBAI_STRESS_MODE__ = {stress};
+  window.__SPOTIBAI_SURFACE__ = "{surface}";
+  window.__SPOTIBAI_INITIAL_THEME__ = "{theme_str}";
+  function applyEarly() {{
+    var root = document.documentElement;
+    if (!root) return;
+    if ("{surface}" !== "main") root.setAttribute("data-surface-mode", "{surface}");
+    root.setAttribute("data-theme", "{theme_str}");
+    root.classList.toggle("dark", {is_dark});
+    root.style.backgroundColor = "{bg}";
+    if (document.body) document.body.style.backgroundColor = "{bg}";
+  }}
+  applyEarly();
+  document.addEventListener("DOMContentLoaded", applyEarly, {{ once: true }});
+}})();"#
+    )
 }
 
 fn theme_query(theme: ThemeMode) -> &'static str {
@@ -51,46 +85,42 @@ pub fn create_splash_window(app: &AppHandle, state: &AppState) -> tauri::Result<
         .minimizable(false)
         .decorations(false)
         .transparent(true)
-        .always_on_top(true)
+        .background_color(Color(0, 0, 0, 0))
+        .shadow(false)
+        .always_on_top(false)
         .center()
-        .visible(true)
+        .visible(false)
         .data_directory(data_dir)
         .additional_browser_args(WEBVIEW2_BROWSER_ARGS)
-        .initialization_script(&init_script());
-    let win = builder.build()?;
-    #[cfg(windows)]
-    if let Ok(hwnd) = win.hwnd() {
-        let h = hwnd.0 as isize;
-        let _ = win.run_on_main_thread(move || {
-            spotibai_platform_win::apply_rounded_corners(h);
-        });
-    }
-    Ok(win)
+        .initialization_script(&init_script("splash", prefs.theme));
+    builder.build()
 }
 
 pub fn create_main_window(app: &AppHandle, state: &AppState) -> tauri::Result<WebviewWindow> {
     let prefs = state.prefs.get_merged();
     let data_dir = state.paths.data_dir.join("webview2");
+    let use_glass = prefs.theme.is_glass() && !prefs.performance_mode;
+    let bg = theme_bg_color(prefs.theme, use_glass);
     let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("Spotibai")
         .inner_size(1280.0, 820.0)
         .min_inner_size(1000.0, 660.0)
         .resizable(true)
         .decorations(false)
-        .transparent(prefs.theme.is_glass())
+        .transparent(true)
+        .background_color(bg)
         .shadow(true)
         .center()
         .visible(false)
         .data_directory(data_dir)
         .additional_browser_args(WEBVIEW2_BROWSER_ARGS)
-        .initialization_script(&init_script());
+        .initialization_script(&init_script("main", prefs.theme));
     let win = builder.build()?;
 
     #[cfg(windows)]
     if let Ok(hwnd) = win.hwnd() {
         let h = hwnd.0 as isize;
         let theme = prefs.theme;
-        let use_glass = theme.is_glass() && !prefs.performance_mode;
         let _ = win.run_on_main_thread(move || {
             spotibai_platform_win::apply_rounded_corners(h);
             spotibai_platform_win::apply_native_theme_and_material(h, theme, use_glass);
@@ -101,14 +131,33 @@ pub fn create_main_window(app: &AppHandle, state: &AppState) -> tauri::Result<We
     let st = state.clone();
     win.on_window_event(move |event| match event {
         WindowEvent::Focused(focused) => {
-            st.window_focused.store(*focused, Ordering::Relaxed);
-            let mode = st.prefs.get_merged().efficiency_mode;
-            st.recompute_efficiency(&app_handle, mode);
+            let epoch = st.focus_epoch.fetch_add(1, Ordering::SeqCst) + 1;
             if *focused {
+                st.window_focused.store(true, Ordering::Relaxed);
+                let mode = st.prefs.get_merged().efficiency_mode;
+                st.recompute_efficiency(&app_handle, mode);
                 resume_main_webview_if_suspended(&app_handle, &st);
+            } else {
+                // 250 ms blur debounce matching Electron v2.1.0 PowerController so clicking
+                // popovers / profile cards never flickers animations or Acrylic.
+                let epoch_ref = st.focus_epoch.clone();
+                let st2 = st.clone();
+                let h2 = app_handle.clone();
+                st.runtime_handle.spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    if epoch_ref.load(Ordering::SeqCst) != epoch {
+                        return;
+                    }
+                    st2.window_focused.store(false, Ordering::Relaxed);
+                    let mode = st2.prefs.get_merged().efficiency_mode;
+                    st2.recompute_efficiency(&h2, mode);
+                });
             }
         }
         WindowEvent::Resized(_) => {
+            if !st.main_ready_revealed.load(Ordering::Relaxed) {
+                return;
+            }
             if let Some(main_win) = app_handle.get_webview_window("main") {
                 let is_max = main_win.is_maximized().unwrap_or(false);
                 let _ = main_win.emit("window:maximized-changed", is_max);
@@ -149,11 +198,14 @@ pub fn create_main_window(app: &AppHandle, state: &AppState) -> tauri::Result<We
 
 pub fn create_mini_window(app: &AppHandle, state: &AppState) -> tauri::Result<WebviewWindow> {
     if let Some(existing) = app.get_webview_window("mini") {
-        let _ = existing.show();
-        let _ = existing.set_focus();
+        if state.mini_ready_shown.load(Ordering::SeqCst) {
+            let _ = existing.show();
+            let _ = existing.set_focus();
+        }
         return Ok(existing);
     }
 
+    state.mini_ready_shown.store(false, Ordering::SeqCst);
     let prefs = state.prefs.get_merged();
     let url = format!("index.html?mode=mini&theme={}", theme_query(prefs.theme));
     let data_dir = state.paths.data_dir.join("webview2");
@@ -165,12 +217,14 @@ pub fn create_mini_window(app: &AppHandle, state: &AppState) -> tauri::Result<We
         .minimizable(false)
         .decorations(false)
         .transparent(true)
+        .background_color(Color(0, 0, 0, 0))
+        .shadow(false)
         .always_on_top(true)
         .skip_taskbar(true)
-        .visible(true)
+        .visible(false)
         .data_directory(data_dir)
         .additional_browser_args(WEBVIEW2_BROWSER_ARGS)
-        .initialization_script(&init_script());
+        .initialization_script(&init_script("mini", prefs.theme));
 
     let saved_bounds: Option<(i32, i32)> = std::fs::read_to_string(state.paths.data_dir.join("mini-bounds.json"))
         .ok()
@@ -186,7 +240,6 @@ pub fn create_mini_window(app: &AppHandle, state: &AppState) -> tauri::Result<We
         let h = hwnd.0 as isize;
         let w_clone = win.clone();
         let _ = win.run_on_main_thread(move || {
-            spotibai_platform_win::apply_rounded_corners(h);
             let wa = spotibai_platform_win::monitor_work_area(h);
             let (ix, iy) = saved_bounds.unwrap_or((wa.2 - 432, wa.3 - 108));
             let (x, y) = spotibai_platform_win::clamp_rect_to_work_area(ix, iy, 416, 92, wa, 12);
@@ -206,6 +259,7 @@ pub fn create_mini_window(app: &AppHandle, state: &AppState) -> tauri::Result<We
             );
         } else if let WindowEvent::CloseRequested { .. } = event {
             st.is_mini_mode.store(false, Ordering::Relaxed);
+            st.mini_ready_shown.store(false, Ordering::SeqCst);
             let _ = app_handle.emit_to("main", "window:mini-mode-changed", false);
         }
     });
@@ -233,7 +287,7 @@ pub fn is_suspend_enabled() -> bool {
 }
 
 pub fn schedule_main_webview_suspend(app: &AppHandle, state: &AppState, delay_ms: u64) {
-    if is_stress_mode() || !is_suspend_enabled() {
+    if is_stress_mode() || !is_suspend_enabled() || !state.main_ready_revealed.load(Ordering::Relaxed) {
         return;
     }
     let epoch = state.suspend_epoch.fetch_add(1, Ordering::SeqCst) + 1;

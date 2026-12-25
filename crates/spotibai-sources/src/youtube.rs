@@ -432,7 +432,11 @@ impl YoutubeProvider {
         }
 
         let (_, fmt) = best.ok_or_else(|| SourceError::NoStream("no direct audio format".into()))?;
-        let stream_url = fmt.get("url").and_then(|v| v.as_str()).unwrap().to_string();
+        let stream_url = fmt
+            .get("url")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| SourceError::NoStream("missing stream url".into()))?
+            .to_string();
         let raw_mime = fmt.get("mimeType").and_then(|v| v.as_str()).unwrap_or("audio/webm");
         let base_mime = raw_mime.split(';').next().unwrap_or("audio/webm").trim().to_string();
         let codec = if raw_mime.contains("opus") {
