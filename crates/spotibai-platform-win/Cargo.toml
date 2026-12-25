@@ -1,0 +1,17 @@
+[package]
+name = "spotibai-platform-win"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+spotibai-core.workspace = true
+parking_lot.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+serde.workspace = true
+regex.workspace = true
+raw-window-handle = "0.6"
+window-vibrancy.workspace = true
+windows.workspace = true
+windows-core.workspace = true
+webview2-com.workspace = true

@@ -1,0 +1,128 @@
+use parking_lot::Mutex;
+use std::sync::Arc;
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager};
+use spotibai_core::{strip_emojis, EfficiencyMode};
+use crate::state::AppState;
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrayStatePayload {
+    #[serde(default)]
+    pub connected: bool,
+    pub track_title: Option<String>,
+    pub playing: Option<bool>,
+    #[allow(dead_code)]
+    pub is_mini: Option<bool>,
+}
+
+pub struct TrayController {
+    pub last_state: Arc<Mutex<TrayStatePayload>>,
+}
+
+impl Default for TrayController {
+    fn default() -> Self {
+        Self {
+            last_state: Arc::new(Mutex::new(TrayStatePayload::default())),
+        }
+    }
+}
+
+pub fn build_tray(app: &AppHandle, state: AppState) -> Result<(), Box<dyn std::error::Error>> {
+    let header = MenuItem::with_id(app, "header", "Spotibai — Ready", false, None::<&str>)?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    let toggle = MenuItem::with_id(app, "toggle", "Play / Pause", true, None::<&str>)?;
+    let next = MenuItem::with_id(app, "next", "Next Track", true, None::<&str>)?;
+    let prev = MenuItem::with_id(app, "previous", "Previous Track", true, None::<&str>)?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let mini = CheckMenuItem::with_id(app, "toggle-mini", "Mini-Player", true, false, None::<&str>)?;
+
+    let eff_off = CheckMenuItem::with_id(app, "eff-off", "Off", true, false, None::<&str>)?;
+    let eff_auto = CheckMenuItem::with_id(app, "eff-auto", "Automatic", true, true, None::<&str>)?;
+    let eff_on = CheckMenuItem::with_id(app, "eff-on", "On", true, false, None::<&str>)?;
+    let eff_menu = Submenu::with_items(app, "Efficiency Mode", true, &[&eff_off, &eff_auto, &eff_on])?;
+
+    let show_hide = MenuItem::with_id(app, "show-hide", "Show / Hide Spotibai", true, None::<&str>)?;
+    let sep3 = PredefinedMenuItem::separator(app)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit Spotibai", true, None::<&str>)?;
+
+    let menu = Menu::with_items(
+        app,
+        &[&header, &sep1, &toggle, &next, &prev, &sep2, &mini, &eff_menu, &show_hide, &sep3, &quit],
+    )?;
+
+    let icon_bytes = include_bytes!("../../apps/re-zero/resources/tray-icon.png");
+    let icon = tauri::image::Image::from_bytes(icon_bytes)?;
+
+    let state_for_menu = state.clone();
+    TrayIconBuilder::with_id("spotibai-tray")
+        .icon(icon)
+        .tooltip("Spotibai — Ready")
+        .menu(&menu)
+        .on_menu_event(move |app, event| {
+            let id = event.id().as_ref();
+            match id {
+                "toggle" | "next" | "previous" => {
+                    let _ = app.emit_to("main", "tray:action", id);
+                }
+                "toggle-mini" => {
+                    let next_mini = !state_for_menu.is_mini_mode();
+                    let _ = crate::commands::window::set_mini_mode_inner(app, &state_for_menu, next_mini);
+                }
+                "eff-off" | "eff-auto" | "eff-on" => {
+                    let mode = match id {
+                        "eff-off" => EfficiencyMode::Off,
+                        "eff-on" => EfficiencyMode::On,
+                        _ => EfficiencyMode::Auto,
+                    };
+                    state_for_menu.set_efficiency_mode(app, mode);
+                }
+                "show-hide" => {
+                    if let Some(win) = app.get_webview_window("main") {
+                        if win.is_visible().unwrap_or(false) {
+                            let _ = win.hide();
+                        } else {
+                            crate::commands::window::restore_main_window(app, &state_for_menu);
+                        }
+                    }
+                }
+                "quit" => {
+                    state_for_menu.begin_quit(app);
+                }
+                _ => {}
+            }
+        })
+        .on_tray_icon_event(move |tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                crate::commands::window::restore_main_window(tray.app_handle(), &state);
+            }
+        })
+        .build(app)?;
+
+    Ok(())
+}
+
+pub fn update_tray_tooltip(app: &AppHandle, payload: &TrayStatePayload) {
+    let Some(tray) = app.tray_by_id("spotibai-tray") else { return };
+    let status = if payload.connected { "Ready" } else { "Offline" };
+    let mut tip = format!("Spotibai — {status}");
+    if let Some(ref title) = payload.track_title {
+        let clean = strip_emojis(title);
+        if !clean.is_empty() {
+            let prefix = if payload.playing.unwrap_or(false) {
+                "Now Playing: "
+            } else {
+                "Paused: "
+            };
+            tip = format!("Spotibai — {status}\n{prefix}{clean}");
+        }
+    }
+    let truncated: String = tip.chars().take(127).collect();
+    let _ = tray.set_tooltip(Some(&truncated));
+}

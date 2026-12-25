@@ -1,8 +1,10 @@
+import { invoke } from '@tauri-apps/api/core';
 import {
   sanitizeArtistName,
   sanitizeTrackTitle,
   type PlaybackStatus,
 } from '@kaijin-re-zero/shared';
+import { isTauriRuntime } from './tauriBridge';
 
 export const MEDIA_SESSION_ACTIONS = [
   'play',
@@ -370,7 +372,37 @@ export class MediaSessionController {
   }
 
   sync(state: MediaSessionSyncState): void {
-    if (this.destroyed || !this.adapter) return;
+    if (this.destroyed) return;
+
+    // In Tauri v2, delegate SMTC directly to native Rust Win32 SystemMediaTransportControls
+    // so media overlay / lock-screen / headset controls work seamlessly even during TrySuspend().
+    if (isTauriRuntime()) {
+      const playbackState = deriveMediaSessionPlaybackState(state.status, state.track !== null);
+      if (playbackState === 'none' || !state.track) {
+        if (this.lastPlaybackState !== 'none') {
+          this.lastPlaybackState = 'none';
+          void invoke('smtc_clear').catch(() => undefined);
+        }
+        return;
+      }
+      const title = sanitizeTrackTitle(state.track.title, state.track.author) || state.track.title;
+      const artist = sanitizeArtistName(state.track.author);
+      const art = state.artworkUrl !== undefined ? state.artworkUrl : state.track.artworkUrl ?? null;
+      const posMs = Number.isFinite(state.positionMs) ? Math.max(0, state.positionMs) : 0;
+      const durMs = Number.isFinite(state.durationMs) ? Math.max(0, state.durationMs) : 0;
+      this.lastPlaybackState = playbackState;
+      void invoke('smtc_sync', {
+        title,
+        artist,
+        artworkUrl: art,
+        playbackState,
+        positionMs: posMs,
+        durationMs: durMs,
+      }).catch(() => undefined);
+      return;
+    }
+
+    if (!this.adapter) return;
 
     const playbackState = deriveMediaSessionPlaybackState(state.status, state.track !== null);
     const playbackStateChanged = this.lastPlaybackState !== playbackState;
@@ -466,6 +498,10 @@ export class MediaSessionController {
     this.lastPlaybackState = null;
     this.lastPositionKey = null;
     this.lastKnownDurationMs = 0;
+
+    if (isTauriRuntime()) {
+      void invoke('smtc_clear').catch(() => undefined);
+    }
 
     if (!this.adapter) return;
 

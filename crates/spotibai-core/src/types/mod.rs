@@ -1,0 +1,19 @@
+pub mod diagnostics;
+pub mod discovery;
+pub mod ipc;
+pub mod library;
+pub mod player;
+pub mod profile;
+pub mod remote;
+pub mod settings;
+pub mod track;
+
+pub use diagnostics::*;
+pub use discovery::*;
+pub use ipc::*;
+pub use library::*;
+pub use player::*;
+pub use profile::*;
+pub use remote::*;
+pub use settings::*;
+pub use track::*;

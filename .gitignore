@@ -7,6 +7,9 @@ dist-electron/
 dist-backend/
 dist-vendor/
 release/
+target/
+*.profraw
+*.profdata
 *.tsbuildinfo
 
 # Environment & secrets

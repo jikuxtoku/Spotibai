@@ -1,4 +1,5 @@
-import { io, type Socket } from 'socket.io-client';
+import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import {
   ServerSocketEventSchemas,
   type BridgeSettings,
@@ -9,13 +10,11 @@ import {
   type QueueState,
   type RemoteCommandPayload,
   type RemoteStatus,
-  type ServerToClientEvents,
   type StateSnapshotPayload,
   type ToastPayload,
 } from '@kaijin-re-zero/shared';
 import type { z } from 'zod';
-
-export type TypedKaijinSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
+import { isTauriRuntime } from './tauriBridge';
 
 export interface SocketHandlers {
   onConnect: () => void;
@@ -30,6 +29,7 @@ export interface SocketHandlers {
   onDiagnosticsLog?: (entry: LogEntry) => void;
   onRemoteStatus?: (status: RemoteStatus) => void;
   onRemoteCommand?: (command: RemoteCommandPayload) => void;
+  onBackgroundReconcile?: (payload: { player: PlayerState; queue: QueueState }) => void;
 }
 
 function parseSocketPayload<T>(schema: z.ZodType<T>, payload: unknown, eventName: string): T {
@@ -37,105 +37,78 @@ function parseSocketPayload<T>(schema: z.ZodType<T>, payload: unknown, eventName
   if (result.success) {
     return result.data;
   }
-  console.warn(`[Spotibai Socket] Schema validation warning on "${eventName}":`, result.error.issues);
+  console.warn(`[Spotibai Event] Schema validation warning on "${eventName}":`, result.error.issues);
   return payload as T;
 }
 
+/**
+ * Tauri v2 event bus replacing `socket.io-client`.
+ * Routes all 9 realtime server events + `audio:background-reconcile` through typed Tauri events
+ * and emits client actions directly via Tauri `invoke` commands.
+ */
 class KaijinSocketManager {
-  private socket: TypedKaijinSocket | null = null;
+  private connected = false;
   private handlers: SocketHandlers | null = null;
-  private onOnlineListener: (() => void) | null = null;
-  private onVisibilityListener: (() => void) | null = null;
+  private unlisteners: UnlistenFn[] = [];
   private diagnosticsListeners = new Set<(entry: LogEntry) => void>();
   private remoteStatusListeners = new Set<(status: RemoteStatus) => void>();
+  private volumeDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingVolume: number | null = null;
+  private connectEpoch = 0;
 
-  connect(bridgeUrl: string, token: string, handlers: SocketHandlers): void {
+  connect(_bridgeUrl: string, _token: string, handlers: SocketHandlers): void {
     this.disconnect();
     this.handlers = handlers;
+    const epoch = ++this.connectEpoch;
 
-    const cleanUrl = bridgeUrl.replace(/\/+$/, '');
-    const socket: TypedKaijinSocket = io(cleanUrl, {
-      auth: { token: token.trim() },
-      transports: ['websocket', 'polling'],
-      reconnection: true,
-      reconnectionAttempts: Infinity,
-      reconnectionDelay: 500,
-      reconnectionDelayMax: 4000,
-      randomizationFactor: 0.25,
-      timeout: 10000,
-    });
+    if (!isTauriRuntime()) {
+      return;
+    }
 
-    socket.on('connect', () => {
-      this.handlers?.onConnect();
-      socket.emit('state:request', {});
-      if (this.diagnosticsListeners.size > 0) {
-        socket.emit('diagnostics:subscribe');
-      }
-    });
+    const addListener = <T>(name: string, cb: (payload: T) => void) => {
+      void listen<T>(name, (ev) => {
+        if (this.connectEpoch !== epoch) return;
+        cb(ev.payload);
+      }).then((fn) => {
+        if (this.connectEpoch !== epoch) {
+          fn();
+        } else {
+          this.unlisteners.push(fn);
+        }
+      });
+    };
 
-    socket.on('disconnect', (reason) => {
-      this.handlers?.onDisconnect(reason);
-    });
-
-    socket.on('connect_error', (err) => {
-      this.handlers?.onConnectError(err);
-    });
-
-    socket.on('state:snapshot', (raw) => {
-      const payload = parseSocketPayload(
-        ServerSocketEventSchemas['state:snapshot'],
-        raw,
-        'state:snapshot',
+    addListener<unknown>('state:snapshot', (raw) => {
+      this.handlers?.onStateSnapshot(
+        parseSocketPayload(ServerSocketEventSchemas['state:snapshot'], raw, 'state:snapshot'),
       );
-      this.handlers?.onStateSnapshot(payload);
     });
-
-    socket.on('player:update', (raw) => {
-      const payload = parseSocketPayload(
-        ServerSocketEventSchemas['player:update'],
-        raw,
-        'player:update',
+    addListener<unknown>('player:update', (raw) => {
+      this.handlers?.onPlayerUpdate(
+        parseSocketPayload(ServerSocketEventSchemas['player:update'], raw, 'player:update'),
       );
-      this.handlers?.onPlayerUpdate(payload);
     });
-
-    socket.on('queue:update', (raw) => {
-      const payload = parseSocketPayload(
-        ServerSocketEventSchemas['queue:update'],
-        raw,
-        'queue:update',
+    addListener<unknown>('queue:update', (raw) => {
+      this.handlers?.onQueueUpdate(
+        parseSocketPayload(ServerSocketEventSchemas['queue:update'], raw, 'queue:update'),
       );
-      this.handlers?.onQueueUpdate(payload);
     });
-
-    socket.on('library:update', (raw) => {
-      const payload = parseSocketPayload(
-        ServerSocketEventSchemas['library:update'],
-        raw,
-        'library:update',
+    addListener<unknown>('library:update', (raw) => {
+      this.handlers?.onLibraryUpdate(
+        parseSocketPayload(ServerSocketEventSchemas['library:update'], raw, 'library:update'),
       );
-      this.handlers?.onLibraryUpdate(payload);
     });
-
-    socket.on('settings:update', (raw) => {
-      const payload = parseSocketPayload(
-        ServerSocketEventSchemas['settings:update'],
-        raw,
-        'settings:update',
+    addListener<unknown>('settings:update', (raw) => {
+      this.handlers?.onSettingsUpdate(
+        parseSocketPayload(ServerSocketEventSchemas['settings:update'], raw, 'settings:update'),
       );
-      this.handlers?.onSettingsUpdate(payload);
     });
-
-    socket.on('toast:notify', (raw) => {
-      const payload = parseSocketPayload(
-        ServerSocketEventSchemas['toast:notify'],
-        raw,
-        'toast:notify',
+    addListener<unknown>('toast:notify', (raw) => {
+      this.handlers?.onToastNotify(
+        parseSocketPayload(ServerSocketEventSchemas['toast:notify'], raw, 'toast:notify'),
       );
-      this.handlers?.onToastNotify(payload);
     });
-
-    socket.on('diagnostics:log', (raw) => {
+    addListener<unknown>('diagnostics:log', (raw) => {
       const entry = parseSocketPayload(
         ServerSocketEventSchemas['diagnostics:log'],
         raw,
@@ -146,8 +119,7 @@ class KaijinSocketManager {
         cb(entry);
       }
     });
-
-    socket.on('remote:status', (raw) => {
+    addListener<unknown>('remote:status', (raw) => {
       const status = parseSocketPayload(
         ServerSocketEventSchemas['remote:status'],
         raw,
@@ -158,71 +130,76 @@ class KaijinSocketManager {
         cb(status);
       }
     });
-
-    socket.on('remote:command', (raw) => {
-      const command = parseSocketPayload(
-        ServerSocketEventSchemas['remote:command'],
-        raw,
-        'remote:command',
+    addListener<unknown>('remote:command', (raw) => {
+      this.handlers?.onRemoteCommand?.(
+        parseSocketPayload(ServerSocketEventSchemas['remote:command'], raw, 'remote:command'),
       );
-      this.handlers?.onRemoteCommand?.(command);
     });
-
-    this.socket = socket;
-
-    const resyncOrReconnect = () => {
-      if (!this.socket) return;
-      if (this.socket.connected) {
-        this.socket.emit('state:request', {});
-      } else {
-        this.socket.connect();
-      }
-    };
-
-    if (typeof window !== 'undefined') {
-      this.onOnlineListener = resyncOrReconnect;
-      window.addEventListener('online', this.onOnlineListener);
-    }
-    if (typeof document !== 'undefined') {
-      this.onVisibilityListener = () => {
-        if (document.visibilityState === 'visible') {
-          resyncOrReconnect();
+    addListener<{ player: PlayerState; queue: QueueState }>(
+      'audio:background-reconcile',
+      (payload) => {
+        if (payload?.player && payload?.queue) {
+          this.handlers?.onBackgroundReconcile?.(payload);
         }
-      };
-      document.addEventListener('visibilitychange', this.onVisibilityListener);
-    }
+      },
+    );
+
+    void (async () => {
+      try {
+        const [snap, settings] = await Promise.all([
+          invoke<{ player: PlayerState; queue: QueueState }>('player_get'),
+          invoke<BridgeSettings>('settings_get'),
+        ]);
+        if (this.connectEpoch !== epoch) return;
+        this.connected = true;
+        this.handlers?.onConnect();
+        this.handlers?.onStateSnapshot({
+          player: snap.player,
+          queue: snap.queue,
+          settings,
+        });
+        if (this.diagnosticsListeners.size > 0) {
+          void invoke('diagnostics_set_subscribed', { subscribed: true }).catch(() => undefined);
+        }
+      } catch (err) {
+        if (this.connectEpoch !== epoch) return;
+        this.connected = false;
+        this.handlers?.onConnectError(err instanceof Error ? err : new Error(String(err)));
+      }
+    })();
   }
 
   disconnect(): void {
-    if (typeof window !== 'undefined' && this.onOnlineListener) {
-      window.removeEventListener('online', this.onOnlineListener);
-      this.onOnlineListener = null;
+    this.connectEpoch += 1;
+    if (this.volumeDebounceTimer) {
+      clearTimeout(this.volumeDebounceTimer);
+      this.volumeDebounceTimer = null;
     }
-    if (typeof document !== 'undefined' && this.onVisibilityListener) {
-      document.removeEventListener('visibilitychange', this.onVisibilityListener);
-      this.onVisibilityListener = null;
+    this.pendingVolume = null;
+    for (const fn of this.unlisteners) {
+      fn();
     }
-    if (this.socket) {
-      this.socket.removeAllListeners();
-      this.socket.disconnect();
-      this.socket = null;
+    this.unlisteners = [];
+    if (this.connected) {
+      this.connected = false;
+      this.handlers?.onDisconnect('io client disconnect');
     }
   }
 
   isConnected(): boolean {
-    return this.socket?.connected ?? false;
+    return this.connected;
   }
 
   subscribeDiagnostics(cb: (entry: LogEntry) => void): () => void {
     const wasEmpty = this.diagnosticsListeners.size === 0;
     this.diagnosticsListeners.add(cb);
-    if (wasEmpty && this.socket?.connected) {
-      this.socket.emit('diagnostics:subscribe');
+    if (wasEmpty && this.connected && isTauriRuntime()) {
+      void invoke('diagnostics_set_subscribed', { subscribed: true }).catch(() => undefined);
     }
     return () => {
       this.diagnosticsListeners.delete(cb);
-      if (this.diagnosticsListeners.size === 0 && this.socket?.connected) {
-        this.socket.emit('diagnostics:unsubscribe');
+      if (this.diagnosticsListeners.size === 0 && this.connected && isTauriRuntime()) {
+        void invoke('diagnostics_set_subscribed', { subscribed: false }).catch(() => undefined);
       }
     };
   }
@@ -238,11 +215,69 @@ class KaijinSocketManager {
     event: K,
     ...args: Parameters<ClientToServerEvents[K]>
   ): boolean {
-    if (!this.socket || !this.socket.connected) {
+    if (!this.connected || !isTauriRuntime()) {
       return false;
     }
-    this.socket.emit(event, ...args);
-    return true;
+    const evName = String(event);
+    const payload = args[0] as Record<string, unknown> | undefined;
+
+    switch (evName) {
+      case 'state:request':
+        void Promise.all([
+          invoke<{ player: PlayerState; queue: QueueState }>('player_get'),
+          invoke<BridgeSettings>('settings_get'),
+        ])
+          .then(([snap, settings]) => {
+            this.handlers?.onStateSnapshot({
+              player: snap.player,
+              queue: snap.queue,
+              settings,
+            });
+          })
+          .catch(() => undefined);
+        return true;
+      case 'player:volume': {
+        const vol = Number(payload?.volume ?? 80);
+        this.pendingVolume = vol;
+        if (!this.volumeDebounceTimer) {
+          this.volumeDebounceTimer = setTimeout(() => {
+            this.volumeDebounceTimer = null;
+            if (this.pendingVolume !== null) {
+              const v = this.pendingVolume;
+              this.pendingVolume = null;
+              void invoke('player_volume', { payload: { volume: v } }).catch(() => undefined);
+            }
+          }, 80);
+        }
+        return true;
+      }
+      case 'player:seek':
+        void invoke('player_seek', { payload }).catch(() => undefined);
+        return true;
+      case 'player:toggle':
+        void invoke('player_toggle').catch(() => undefined);
+        return true;
+      case 'player:pause':
+        void invoke('player_pause').catch(() => undefined);
+        return true;
+      case 'player:resume':
+        void invoke('player_resume').catch(() => undefined);
+        return true;
+      case 'player:skip':
+        void invoke('player_skip', { payload }).catch(() => undefined);
+        return true;
+      case 'player:previous':
+        void invoke('player_previous').catch(() => undefined);
+        return true;
+      case 'diagnostics:subscribe':
+        void invoke('diagnostics_set_subscribed', { subscribed: true }).catch(() => undefined);
+        return true;
+      case 'diagnostics:unsubscribe':
+        void invoke('diagnostics_set_subscribed', { subscribed: false }).catch(() => undefined);
+        return true;
+      default:
+        return true;
+    }
   }
 }
 

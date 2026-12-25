@@ -1,0 +1,403 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+#[cfg(feature = "mimalloc-alloc")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+#[cfg(feature = "dhat-heap")]
+#[global_allocator]
+static ALLOC: dhat::Alloc = dhat::Alloc;
+
+mod commands;
+mod image_baker;
+mod prefs;
+mod protocol;
+mod state;
+mod tray;
+mod windows;
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Instant;
+use parking_lot::{Mutex, RwLock};
+use tauri::{Emitter, Manager};
+use tracing::info;
+use spotibai_audio::PlaybackCoordinator;
+use spotibai_core::{
+    EfficiencyRuntimeState, EngineStartupChecks, EngineStartupStage, EngineStartupStatus,
+};
+use spotibai_db::{Database, ProfileRepo};
+use spotibai_platform_win::{evaluate_efficiency, AppPaths, HotkeyManager, SmtcController};
+use spotibai_sources::SourceService;
+use crate::prefs::PrefsStore;
+use crate::state::AppState;
+use crate::tray::{build_tray, TrayController};
+use crate::windows::{create_main_window, create_splash_window};
+
+fn main() {
+    #[cfg(feature = "dhat-heap")]
+    let _profiler = dhat::Profiler::new_heap();
+
+    let boot_start = Instant::now();
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
+
+    // Right-size Tokio worker threads: clamp(cores / 2, 2, 4)
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    let worker_threads = (cores / 2).clamp(2, 4);
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(worker_threads)
+        .enable_all()
+        .build()
+        .expect("Failed to build Tokio runtime");
+    let runtime_handle = rt.handle().clone();
+
+    let default_appdata_dir = std::env::var_os("APPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("Spotibai");
+    let default_music_dir = std::env::var_os("USERPROFILE")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("Music");
+    let paths = AppPaths::resolve(default_appdata_dir, default_music_dir);
+    paths.ensure_dirs();
+    info!(
+        "Spotibai v2.1.0 (Rust/Tauri v2) booting | portable={} | workers={} | data={}",
+        paths.is_portable,
+        worker_threads,
+        paths.data_dir.display()
+    );
+
+    let (db, mig_res) = Database::open(&paths.db_path, &paths.default_music_dir.to_string_lossy())
+        .expect("Failed to open SQLite database");
+    let _ = db.enable_mmap(64 * 1024 * 1024);
+    info!("SQLite ready (migrations applied: {:?})", mig_res.applied_versions);
+
+    let profile_repo = ProfileRepo::new(db.clone());
+    let prefs = PrefsStore::load(paths.clone(), profile_repo);
+    let initial_prefs = prefs.get_merged();
+
+    let sources = SourceService::new(
+        db.clone(),
+        paths.data_dir.clone(),
+        paths.default_music_dir.clone(),
+        None,
+        initial_prefs.max_cache_size_gb,
+    );
+    let audio = PlaybackCoordinator::new(runtime_handle.clone(), db.clone(), sources.clone());
+    audio.set_crossfade(
+        initial_prefs.crossfade_enabled,
+        initial_prefs.crossfade_duration_sec as f32,
+    );
+    audio.set_loudness_config(initial_prefs.loudness_normalization, initial_prefs.loudness_mode);
+    audio.set_speed_fx(initial_prefs.speed_fx.clone());
+    audio.set_pause_on_device_change(initial_prefs.pause_on_device_change);
+
+    let smtc = SmtcController::new();
+    let hotkeys = HotkeyManager::new();
+    let initial_eff: EfficiencyRuntimeState =
+        evaluate_efficiency(initial_prefs.efficiency_mode, true, true);
+
+    let boot_ms = boot_start.elapsed().as_millis() as u64;
+    let initial_status = EngineStartupStatus {
+        stage: EngineStartupStage::Ready,
+        message: "Ready".into(),
+        progress: 100.0,
+        reason: None,
+        code: None,
+        bridge_url: Some("http://spotibai.localhost".into()),
+        proxy_port: None,
+        startup_ms: Some(boot_ms),
+        checks: Some(EngineStartupChecks {
+            db_ready: true,
+            innertube_ready: true,
+            yt_dlp_ready: sources.yt_dlp.resolve_binary(false).is_some(),
+            proxy_ready: true,
+        }),
+        audio_engine: Some(sources.engine_status()),
+    };
+
+    let state = AppState {
+        paths,
+        db,
+        sources,
+        audio,
+        prefs,
+        smtc,
+        hotkeys,
+        tray: Arc::new(TrayController::default()),
+        runtime_handle: runtime_handle.clone(),
+        engine_status: Arc::new(RwLock::new(initial_status)),
+        efficiency_state: Arc::new(RwLock::new(initial_eff)),
+        mini_state: Arc::new(Mutex::new(None)),
+        telemetry_channel: Arc::new(Mutex::new(None)),
+        is_mini_mode: Arc::new(AtomicBool::new(false)),
+        window_visible: Arc::new(AtomicBool::new(true)),
+        window_focused: Arc::new(AtomicBool::new(true)),
+        is_quitting: Arc::new(AtomicBool::new(false)),
+        main_suspended: Arc::new(AtomicBool::new(false)),
+        main_ready_revealed: Arc::new(AtomicBool::new(false)),
+        last_material_key: Arc::new(Mutex::new(String::new())),
+        suspend_epoch: Arc::new(AtomicU64::new(0)),
+        material_epoch: Arc::new(AtomicU64::new(0)),
+    };
+
+    let state_for_protocol = state.clone();
+    let state_for_setup = state.clone();
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(st) = app.try_state::<AppState>() {
+                crate::commands::window::restore_main_window(app, &st);
+            }
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_shell::init())
+        .manage(state)
+        .register_asynchronous_uri_scheme_protocol("spotibai", move |_ctx, req, responder| {
+            let st = state_for_protocol.clone();
+            let uri = req.uri().clone();
+            let resp = crate::protocol::handle_protocol_request(&st, &uri);
+            responder.respond(resp);
+        })
+        .invoke_handler(tauri::generate_handler![
+            // Window / Splash / Mini / Efficiency / Tray
+            commands::window::window_minimize,
+            commands::window::window_toggle_maximize,
+            commands::window::window_close,
+            commands::window::window_is_maximized,
+            commands::window::window_set_mini_mode,
+            commands::window::window_is_mini_mode,
+            commands::window::theme_set_native,
+            commands::window::splash_set_expanded,
+            commands::window::splash_abort,
+            commands::window::splash_open_offline,
+            commands::window::mini_push_state,
+            commands::window::mini_get_state,
+            commands::window::mini_send_command,
+            commands::window::efficiency_get_state,
+            commands::window::efficiency_set_mode,
+            commands::window::tray_update_state,
+            commands::window::app_reveal_main,
+            // Prefs / Backgrounds / Backend
+            commands::prefs::prefs_get,
+            commands::prefs::prefs_set,
+            commands::prefs::backgrounds_pick_and_import,
+            commands::prefs::backgrounds_read_data_url,
+            commands::prefs::backgrounds_save_baked,
+            commands::prefs::backgrounds_read_baked_data_url,
+            commands::prefs::backgrounds_bake_native,
+            commands::prefs::backgrounds_clear,
+            commands::prefs::backend_get_status,
+            commands::prefs::backend_restart,
+            commands::prefs::backend_get_logs,
+            // Profiles
+            commands::profiles::profiles_list,
+            commands::profiles::profiles_pick_avatar,
+            commands::profiles::profiles_create,
+            commands::profiles::profiles_update,
+            commands::profiles::profiles_delete,
+            commands::profiles::profiles_switch,
+            // Health / Settings / Player / Queue
+            commands::player::health_get,
+            commands::player::settings_get,
+            commands::player::settings_patch,
+            commands::player::player_get,
+            commands::player::player_toggle,
+            commands::player::player_pause,
+            commands::player::player_resume,
+            commands::player::player_replay,
+            commands::player::player_stop,
+            commands::player::player_previous,
+            commands::player::player_skip,
+            commands::player::player_seek,
+            commands::player::player_volume,
+            commands::player::player_loop,
+            commands::player::player_shuffle,
+            commands::player::player_autoplay,
+            commands::player::player_eq,
+            commands::player::player_eq_presets_get,
+            commands::player::player_eq_presets_create,
+            commands::player::player_eq_presets_delete,
+            commands::player::player_filter,
+            commands::player::player_timescale,
+            commands::player::queue_get,
+            commands::player::queue_play,
+            commands::player::queue_jump,
+            commands::player::queue_move,
+            commands::player::queue_remove_item,
+            commands::player::queue_clear,
+            // Library / Discovery / Lyrics / Search History / Session
+            commands::library::history_get,
+            commands::library::history_record,
+            commands::library::history_commit,
+            commands::library::history_clear,
+            commands::library::stats_get,
+            commands::library::favorites_get,
+            commands::library::favorites_toggle,
+            commands::library::playlists_get,
+            commands::library::playlists_create,
+            commands::library::playlists_get_by_id,
+            commands::library::playlists_update,
+            commands::library::playlists_delete,
+            commands::library::playlists_add_tracks,
+            commands::library::playlists_reorder_tracks,
+            commands::library::playlists_remove_track,
+            commands::library::playlists_play,
+            commands::library::playlists_import,
+            commands::library::lyrics_get,
+            commands::library::discovery_home,
+            commands::library::discovery_daily_mix_refresh,
+            commands::library::discovery_daily_mix_play,
+            commands::library::discovery_related,
+            commands::library::discovery_dismiss,
+            commands::library::artist_get_profile,
+            commands::library::search_history_get,
+            commands::library::search_history_record,
+            commands::library::search_history_clear,
+            commands::library::session_get,
+            commands::library::session_save,
+            // Sources / Search / Local / Cache / Diagnostics / Remote
+            commands::sources::sources_get_status,
+            commands::sources::sources_check_ytdlp_update,
+            commands::sources::sources_update_ytdlp,
+            commands::sources::sources_get_spotify_status,
+            commands::sources::sources_save_spotify_credentials,
+            commands::sources::sources_clear_spotify_credentials,
+            commands::sources::search_tracks,
+            commands::sources::search_instant,
+            commands::sources::sources_resolve_url,
+            commands::sources::audio_prefetch,
+            commands::sources::audio_get_meta,
+            commands::sources::local_get_files,
+            commands::sources::local_rescan_files,
+            commands::sources::cache_get_stats,
+            commands::sources::cache_get_tracks,
+            commands::sources::cache_patch_config,
+            commands::sources::cache_clear,
+            commands::sources::diagnostics_get,
+            commands::sources::diagnostics_client_event,
+            commands::sources::diagnostics_set_subscribed,
+            commands::sources::remote_get_status,
+            commands::sources::remote_toggle,
+            commands::sources::remote_regenerate,
+            // Native WASAPI Audio / SMTC / Palette
+            commands::audio::audio_load_and_play,
+            commands::audio::audio_prebuffer_next,
+            commands::audio::audio_pause,
+            commands::audio::audio_resume,
+            commands::audio::audio_stop,
+            commands::audio::audio_seek,
+            commands::audio::audio_set_volume,
+            commands::audio::audio_set_eq_bands,
+            commands::audio::audio_set_filter_presets,
+            commands::audio::audio_set_speed_fx,
+            commands::audio::audio_set_crossfade,
+            commands::audio::audio_set_loudness,
+            commands::audio::audio_set_output_device,
+            commands::audio::audio_list_output_devices,
+            commands::audio::audio_get_telemetry,
+            commands::audio::audio_subscribe_telemetry,
+            commands::audio::smtc_sync,
+            commands::audio::smtc_clear,
+            commands::audio::image_extract_palette,
+            // Misc
+            commands::misc::hotkeys_register,
+            commands::misc::pick_music_folder,
+            commands::misc::get_default_music_dir,
+            commands::misc::open_external,
+            commands::misc::open_cache_folder,
+            commands::misc::fetch_image_data_url,
+            commands::misc::process_get_metrics,
+        ])
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            let st = state_for_setup.clone();
+
+            // Create Splash immediately + Main hidden in parallel (shared WebView2 environment)
+            let _ = create_splash_window(&handle, &st)?;
+            let main_win = create_main_window(&handle, &st)?;
+
+            // Attach native Win32 SMTC to main window HWND
+            #[cfg(windows)]
+            if let Ok(hwnd) = main_win.hwnd() {
+                st.smtc.attach_window(hwnd.0 as isize);
+            }
+
+            // Wire native audio callbacks -> Tauri events
+            let h_audio = handle.clone();
+            st.audio.set_event_callback(Arc::new(move |ev| {
+                let _ = h_audio.emit_to("main", "audio:event", &ev);
+            }));
+            let h_dev = handle.clone();
+            st.audio.set_device_change_callback(Arc::new(move |devs| {
+                let _ = h_dev.emit_to("main", "audio:devices-changed", &devs);
+            }));
+            let h_rec = handle.clone();
+            st.audio.set_reconcile_callback(Arc::new(move |player, queue| {
+                let _ = h_rec.emit_to(
+                    "main",
+                    "audio:background-reconcile",
+                    serde_json::json!({ "player": player, "queue": queue }),
+                );
+            }));
+
+            // Wire SMTC -> main
+            let h_smtc = handle.clone();
+            let st_smtc = st.clone();
+            st.smtc.set_action_callback(Arc::new(move |action, seek_ms| {
+                if action == "seekto" {
+                    if let Some(ms) = seek_ms {
+                        st_smtc.audio.seek(ms);
+                        let _ = h_smtc.emit_to("main", "smtc:seek", ms);
+                    }
+                } else {
+                    let _ = h_smtc.emit_to("main", "hotkey:action", action);
+                }
+            }));
+
+            // Wire Global Hotkeys -> main
+            let h_hk = handle.clone();
+            let st_hk = st.clone();
+            st.hotkeys.set_callback(Arc::new(move |action| {
+                if action == "toggle-mini" {
+                    let next = !st_hk.is_mini_mode();
+                    let _ = commands::window::set_mini_mode_inner(&h_hk, &st_hk, next);
+                } else {
+                    let _ = h_hk.emit_to("main", "hotkey:action", action);
+                }
+            }));
+            let p = st.prefs.get_merged();
+            let _ = st.hotkeys.register(&p.hotkeys, p.global_media_keys_enabled);
+
+            // Build system tray
+            let _ = build_tray(&handle, st.clone());
+
+            // 450 ms anti-flicker splash floor, then reveal Main and destroy Splash
+            let h_reveal = handle.clone();
+            let st_reveal = st.clone();
+            st.runtime_handle.spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+                let _ = h_reveal.emit("backend:status", st_reveal.engine_status.read().clone());
+                if !st_reveal.main_ready_revealed.swap(true, Ordering::SeqCst) {
+                    let h2 = h_reveal.clone();
+                    let st2 = st_reveal.clone();
+                    let _ = h_reveal.run_on_main_thread(move || {
+                        crate::windows::destroy_splash_window(&h2);
+                        crate::commands::window::restore_main_window(&h2, &st2);
+                    });
+                }
+            });
+
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running Spotibai");
+}

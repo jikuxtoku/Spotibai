@@ -213,6 +213,7 @@ interface PlayerStoreState {
   lyricsTrackKey: string | null;
 
   setBridgeConnected: (connected: boolean) => void;
+  reconcileFromNativeEngine: (player: PlayerState, queue: QueueState) => void;
   setAutoplay: (enabled: boolean) => void;
   hydrateSpeedFx: (prefs: SpeedFxPrefs) => void;
   setSpeedFx: (patch: Partial<SpeedFxPrefs>) => Promise<void>;
@@ -1100,6 +1101,23 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
 
     setBridgeConnected: (connected) => {
       set({ bridgeConnected: connected });
+      get().syncTray();
+    },
+
+    reconcileFromNativeEngine: (player, queue) => {
+      const cur = get();
+      set({
+        player: {
+          ...cur.player,
+          ...player,
+          filters: player.filters ?? cur.player.filters,
+        },
+        queue: {
+          ...cur.queue,
+          ...queue,
+        },
+        displayPositionMs: player.positionMs ?? cur.displayPositionMs,
+      });
       get().syncTray();
     },
 

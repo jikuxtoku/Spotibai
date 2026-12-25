@@ -1,0 +1,46 @@
+{
+  "label": "phase1-baseline",
+  "timestamp": "2026-12-25T02:10:34.545Z",
+  "exePath": "C:\\Users\\JIN\\.gemini\\antigravity\\scratch\\Spotibai\\target\\release\\spotibai.exe",
+  "exeSizeMb": 31.08,
+  "enableSuspend": false,
+  "startupMs": {
+    "samples": [
+      497.8,
+      424,
+      443.6,
+      433,
+      507.3
+    ],
+    "p50": 443.6,
+    "p95": 507.3,
+    "max": 507.3,
+    "engineP50": 14
+  },
+  "ipcMetrics": {
+    "prefsGetP50Ms": 0.8,
+    "backendStatusP50Ms": 0.7
+  },
+  "cdpAudit": {
+    "rafPerSecIdle": 181,
+    "layoutCountDelta": 0,
+    "recalcStyleDelta": 0,
+    "jsHeapUsedMb": 10.67,
+    "pagesOpenAfterSplash": 1
+  },
+  "idleVisible": {
+    "durationSec": 15,
+    "cpuAvgPct": 0.24,
+    "hostPrivateMb": 8.57,
+    "webviewCount": 6,
+    "webviewPrivateMb": 434.55,
+    "totalPrivateMb": 443.12,
+    "totalWorkingMb": 422.87,
+    "gpuPct": 0,
+    "gpuDedicatedMb": 243.74,
+    "gpuSharedMb": 4.07,
+    "handles": 3286,
+    "ytDlpCount": 0
+  },
+  "idleHiddenSuspended": {}
+}

@@ -1,0 +1,16 @@
+[package]
+name = "spotibai-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+chrono.workspace = true
+regex.workspace = true
+compact_str.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true

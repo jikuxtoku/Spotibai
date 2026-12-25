@@ -1,0 +1,27 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Spotibai",
+  "version": "2.1.0",
+  "identifier": "com.spotibai.app",
+  "build": {
+    "beforeDevCommand": "npm --workspace @kaijin-re-zero/re-zero run dev:renderer",
+    "devUrl": "http://127.0.0.1:5173",
+    "beforeBuildCommand": "npm --workspace @kaijin-re-zero/re-zero run build:renderer",
+    "frontendDist": "../apps/re-zero/dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self' http://ipc.localhost http://spotibai.localhost spotibai: https: http:; img-src 'self' http://spotibai.localhost spotibai: data: blob: https: http:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self' 'unsafe-inline' blob:; worker-src 'self' blob:;"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": [
+      "../apps/re-zero/resources/icon.ico",
+      "../apps/re-zero/resources/icon.png"
+    ]
+  }
+}

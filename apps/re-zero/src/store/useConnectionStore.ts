@@ -457,6 +457,9 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
       onRemoteCommand: (command) => {
         void usePlayerStore.getState().handleRemoteCommand(command);
       },
+      onBackgroundReconcile: ({ player, queue }) => {
+        usePlayerStore.getState().reconcileFromNativeEngine(player, queue);
+      },
     });
   },
 

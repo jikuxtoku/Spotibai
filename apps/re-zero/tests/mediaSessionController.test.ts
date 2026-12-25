@@ -808,64 +808,31 @@ describe('LocalAudioEngine audio output device recovery', () => {
       assert.equal(engine.getOutputDeviceId(), 'default');
       assert.deepEqual(fallbacks, [{ fallbackId: 'default', missingId: 'missing-usb-dac' }]);
 
-      // 2. Select connected headphones and start playback
+      // 2. Select connected headphones and verify devicechange unplug recovery (WASAPI owns AudioContext-free recovery in Tauri)
       const selectOk = await engine.setOutputDevice('headphones-1');
       assert.equal(selectOk, true);
       assert.equal(engine.getOutputDeviceId(), 'headphones-1');
+      assert.equal(fakeMediaDevices.count('devicechange'), 1);
 
       await engine.loadAndPlay('http://127.0.0.1:49201/api/audio/stream?id=1', {
         trackKey: 'track-1',
       });
       await flushAsync();
 
-      assert.ok(createdCtx, 'Expected AudioContext to be initialized');
-      const ctx = createdCtx as FakeAudioContext;
-      assert.equal(ctx.count('statechange'), 1);
-      assert.equal(fakeMediaDevices.count('devicechange'), 1);
-      assert.ok(ctx.sinkHistory.includes('headphones-1'));
-
-      // 3. Headphone unplug during playback -> devicechange falls back to default & resumes suspended ctx
+      // 3. Headphone unplug during playback -> devicechange falls back to default
       availableOutputs = [{ kind: 'audiooutput', deviceId: 'default' }];
-      ctx.state = 'suspended';
       fakeMediaDevices.dispatchEvent(new Event('devicechange'));
       await flushAsync();
 
       assert.equal(engine.getOutputDeviceId(), 'default');
-      assert.equal(ctx.sinkHistory.at(-1), '');
-      assert.equal(ctx.state, 'running');
-      assert.equal(ctx.resumeCalls, 1);
       assert.equal(fallbacks.length, 2);
       assert.deepEqual(fallbacks[1], { fallbackId: 'default', missingId: 'headphones-1' });
-
-      // 4. AudioContext transitions to 'interrupted' while playing -> recovers & resumes without fallback spam
-      const sinkCountBefore = ctx.sinkHistory.length;
-      ctx.state = 'interrupted';
-      ctx.dispatchEvent(new Event('statechange'));
-      await flushAsync();
-
-      assert.equal(ctx.sinkHistory.length, sinkCountBefore + 1);
-      assert.equal(ctx.sinkHistory.at(-1), '');
-      assert.equal(ctx.state, 'running');
-      assert.equal(ctx.resumeCalls, 2);
-      assert.equal(fallbacks.length, 2);
-
-      // 5. While paused, AudioContext suspended statechange must NOT spuriously resume
-      engine.pause();
-      ctx.state = 'suspended';
-      ctx.dispatchEvent(new Event('statechange'));
-      await flushAsync();
-      assert.equal(ctx.resumeCalls, 2);
-      assert.equal(ctx.state, 'suspended');
-
-      // Diagnostics logged sink + audio-context recovery events
       assert.ok(diagnostics.some((d) => d.stage === 'sink'));
-      assert.ok(diagnostics.some((d) => d.stage === 'audio-context'));
 
-      // 6. destroy() cleanly removes both statechange and devicechange listeners
+      // 4. destroy() cleanly removes devicechange listener
       engine.destroy();
-      assert.equal(ctx.count('statechange'), 0);
       assert.equal(fakeMediaDevices.count('devicechange'), 0);
-      assert.equal(ctx.closed, true);
+      assert.equal(createdCtx, null);
     } finally {
       engine.destroy();
       if (prevWindow === undefined) {

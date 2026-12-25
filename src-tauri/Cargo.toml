@@ -1,0 +1,40 @@
+[package]
+name = "spotibai"
+version.workspace = true
+edition.workspace = true
+
+[features]
+default = []
+custom-protocol = ["tauri/custom-protocol"]
+mimalloc-alloc = ["dep:mimalloc"]
+dhat-heap = ["dep:dhat"]
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+spotibai-core.workspace = true
+spotibai-db.workspace = true
+spotibai-sources.workspace = true
+spotibai-audio.workspace = true
+spotibai-platform-win.workspace = true
+tauri.workspace = true
+tauri-plugin-dialog.workspace = true
+tauri-plugin-shell.workspace = true
+tauri-plugin-single-instance.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+parking_lot.workspace = true
+image.workspace = true
+sha1.workspace = true
+hex.workspace = true
+base64.workspace = true
+url.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+mimalloc = { workspace = true, optional = true }
+dhat = { workspace = true, optional = true }

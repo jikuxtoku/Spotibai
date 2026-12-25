@@ -1,0 +1,30 @@
+[package]
+name = "spotibai-audio"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+spotibai-core.workspace = true
+spotibai-db.workspace = true
+spotibai-sources.workspace = true
+symphonia.workspace = true
+symphonia-opus.workspace = true
+rubato.workspace = true
+rtrb.workspace = true
+realfft.workspace = true
+memmap2.workspace = true
+parking_lot.workspace = true
+tokio.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+reqwest.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+windows.workspace = true
+windows-core.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+tempfile.workspace = true

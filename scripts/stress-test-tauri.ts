@@ -1,0 +1,194 @@
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium, type Browser } from 'playwright-core';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '..');
+const DEFAULT_EXE = path.join(REPO_ROOT, 'target', 'release', 'spotibai.exe');
+const CDP_PORT = 9231;
+
+function parseArgInt(name: string, fallback: number): number {
+  const hit = process.argv.find((a) => a.startsWith(`--${name}=`));
+  if (!hit) return fallback;
+  const n = Number.parseInt(hit.slice(name.length + 3), 10);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+function samplePrivateWsAndHandles(hostPid: number): {
+  totalPrivateMb: number;
+  hostPrivateMb: number;
+  handles: number;
+  ytDlp: number;
+} {
+  const ps = `
+$hostPid = ${hostPid}
+$all = Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId
+$byP = @{}
+foreach ($p in $all) {
+  $pp = [int]$p.ParentProcessId
+  if (-not $byP.ContainsKey($pp)) { $byP[$pp] = @() }
+  $byP[$pp] += [int]$p.ProcessId
+}
+$pids = New-Object System.Collections.Generic.HashSet[int]
+$q = New-Object System.Collections.Generic.Queue[int]
+$q.Enqueue($hostPid)
+while ($q.Count -gt 0) {
+  $cur = $q.Dequeue()
+  if ($pids.Add($cur) -and $byP.ContainsKey($cur)) {
+    foreach ($c in $byP[$cur]) { $q.Enqueue($c) }
+  }
+}
+$procs = foreach ($id in $pids) { Get-Process -Id $id -ErrorAction SilentlyContinue }
+$hp = $procs | Where-Object { $_.Id -eq $hostPid } | Select-Object -First 1
+$yt = (Get-Process -Name 'yt-dlp' -ErrorAction SilentlyContinue | Measure-Object).Count
+[PSCustomObject]@{
+  totalPrivateMb = [math]::Round(($procs | Measure-Object PrivateMemorySize64 -Sum).Sum / 1MB, 2)
+  hostPrivateMb = if ($hp) { [math]::Round($hp.PrivateMemorySize64 / 1MB, 2) } else { 0 }
+  handles = [int]($procs | Measure-Object HandleCount -Sum).Sum
+  ytDlp = [int]$yt
+} | ConvertTo-Json -Compress
+`;
+  const res = spawnSync('powershell.exe', ['-NoProfile', '-Command', ps], {
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 15000,
+  });
+  try {
+    return JSON.parse((res.stdout || '').trim());
+  } catch {
+    return { totalPrivateMb: 0, hostPrivateMb: 0, handles: 0, ytDlp: 0 };
+  }
+}
+
+async function waitForCdp(port: number, timeoutMs = 20000): Promise<Browser> {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    try {
+      return await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+    } catch {
+      await new Promise((r) => setTimeout(r, 150));
+    }
+  }
+  throw new Error(`Timed out waiting for CDP on ${port}`);
+}
+
+async function main(): Promise<void> {
+  const totalCycles = parseArgInt('cycles', 1000);
+  const sampleEvery = parseArgInt('sample-every', 100);
+  const exePath = process.argv.find((a) => a.startsWith('--exe='))?.slice(6) ?? DEFAULT_EXE;
+  if (!fs.existsSync(exePath)) {
+    throw new Error(`Executable missing: ${exePath}`);
+  }
+
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'spotibai-tauri-stress-'));
+  console.log(`\n=== Spotibai Tauri v2 + Rust ${totalCycles}-Cycle Stress Test ===`);
+
+  const child = spawn(exePath, ['--stress-mode'], {
+    env: {
+      ...process.env,
+      SPOTIBAI_STRESS_MODE: '1',
+      SPOTIBAI_PORTABLE_DIR: tempDir,
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT}`,
+    },
+    stdio: 'ignore',
+  });
+
+  const hostPid = child.pid!;
+  try {
+    const browser = await waitForCdp(CDP_PORT);
+    let page = browser.contexts().flatMap((c) => c.pages()).find((p) => {
+      try {
+        const u = p.url();
+        return u.startsWith('http://tauri.localhost') && !u.includes('mode=splash') && !u.includes('mode=mini');
+      } catch {
+        return false;
+      }
+    });
+    for (let retry = 0; !page && retry < 100; retry++) {
+      await new Promise((r) => setTimeout(r, 100));
+      page = browser.contexts().flatMap((c) => c.pages()).find((p) => {
+        try {
+          const u = p.url();
+          return u.startsWith('http://tauri.localhost') && !u.includes('mode=splash') && !u.includes('mode=mini');
+        } catch {
+          return false;
+        }
+      });
+    }
+    if (!page) throw new Error('Main page did not appear');
+    await page.waitForLoadState('domcontentloaded');
+    await page.waitForTimeout(2500);
+
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('HeapProfiler.enable');
+
+    const collect = async (cycle: number) => {
+      await cdp.send('HeapProfiler.collectGarbage').catch(() => undefined);
+      const osMetrics = samplePrivateWsAndHandles(hostPid);
+      const domCount = await page.evaluate(() => document.querySelectorAll('*').length).catch(() => 0);
+      console.log(
+        `  [cycle ${String(cycle).padStart(4, ' ')}] totalPrivate=${osMetrics.totalPrivateMb.toFixed(2)} MB | host=${osMetrics.hostPrivateMb.toFixed(2)} MB | handles=${osMetrics.handles} | dom=${domCount} | yt-dlp=${osMetrics.ytDlp}`,
+      );
+      return { cycle, ...osMetrics, domCount };
+    };
+
+    const samples = [await collect(0)];
+    const navLabels = ['Home', 'Search', 'Library', 'Settings'];
+
+    for (let c = 1; c <= totalCycles; c++) {
+      await page.evaluate(
+        ({ label, vol }) => {
+          const btn = Array.from(document.querySelectorAll('button')).find((b) =>
+            (b.textContent || '').trim().includes(label),
+          );
+          btn?.click();
+          const api = window.reZero;
+          if (api?.preferences) {
+            void api.preferences.set({ crossfadeDurationSec: (vol % 12) + 1 }).catch(() => undefined);
+          }
+        },
+        { label: navLabels[c % navLabels.length]!, vol: c },
+      );
+
+      if (c % 25 === 0) {
+        // Exercise mini-player open/close lifecycle & theme switching occasionally
+        await page.evaluate(async () => {
+          await window.reZero?.windowControls?.setMiniMode?.(true).catch(() => undefined);
+          await new Promise((r) => setTimeout(r, 40));
+          await window.reZero?.windowControls?.setMiniMode?.(false).catch(() => undefined);
+        });
+      }
+
+      if (c % sampleEvery === 0) {
+        samples.push(await collect(c));
+      }
+    }
+
+    const first = samples[0]!;
+    const last = samples[samples.length - 1]!;
+    const wsDelta = Math.round((last.totalPrivateMb - first.totalPrivateMb) * 100) / 100;
+    const handleDelta = last.handles - first.handles;
+
+    console.log('\n=== Stress Test Summary ===');
+    console.log(`Total Private WS Delta: ${wsDelta >= 0 ? '+' : ''}${wsDelta.toFixed(2)} MB (target <= 1.00 MB)`);
+    console.log(`Handle Delta:           ${handleDelta >= 0 ? '+' : ''}${handleDelta}`);
+    console.log(`Leaked yt-dlp.exe:      ${last.ytDlp}`);
+    await browser.close().catch(() => undefined);
+
+    if (last.ytDlp > 0) {
+      throw new Error(`Detected ${last.ytDlp} leaked yt-dlp.exe processes!`);
+    }
+  } finally {
+    spawnSync('taskkill', ['/PID', String(hostPid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
