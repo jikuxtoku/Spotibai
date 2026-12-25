@@ -174,11 +174,23 @@ let prefsHydratedResolve: (() => void) | null = null;
 const prefsHydratedPromise = new Promise<void>((resolve) => {
   prefsHydratedResolve = resolve;
 });
+let profilesHydratedResolve: (() => void) | null = null;
+const profilesHydratedPromise = new Promise<void>((resolve) => {
+  profilesHydratedResolve = resolve;
+});
 
 function markPrefsHydrated(): void {
   if (prefsHydratedResolve) {
     const fn = prefsHydratedResolve;
     prefsHydratedResolve = null;
+    fn();
+  }
+}
+
+function markProfilesHydrated(): void {
+  if (profilesHydratedResolve) {
+    const fn = profilesHydratedResolve;
+    profilesHydratedResolve = null;
     fn();
   }
 }
@@ -206,7 +218,7 @@ function notifySurfaceReadyWhenPainted(): void {
       const root = document.getElementById('root');
       if (root && root.childElementCount > 0) {
         if (extra) {
-          const timeout = new Promise<void>((r) => window.setTimeout(r, 900));
+          const timeout = new Promise<void>((r) => window.setTimeout(r, 1200));
           void Promise.race([extra, timeout]).then(waitFramesThenSend);
         } else {
           waitFramesThenSend();
@@ -226,7 +238,10 @@ function notifySurfaceReadyWhenPainted(): void {
     waitForRoot(600);
     window.setTimeout(sendReady, 700);
   } else {
-    waitForRoot(1800, prefsHydratedPromise);
+    waitForRoot(
+      1800,
+      Promise.all([prefsHydratedPromise, profilesHydratedPromise]).then(() => undefined),
+    );
     window.setTimeout(sendReady, 2200);
   }
 }
@@ -269,7 +284,13 @@ export function installTauriBridge(): void {
       onStateChange: (cb) => subscribeEvent<EfficiencyRuntimeState>('efficiency:state-changed', cb),
     },
     profiles: {
-      list: () => invoke<{ profiles: Profile[]; activeProfileId: string }>('profiles_list'),
+      list: async () => {
+        try {
+          return await invoke<{ profiles: Profile[]; activeProfileId: string }>('profiles_list');
+        } finally {
+          markProfilesHydrated();
+        }
+      },
       pickAvatar: () =>
         invoke<{ ok: boolean; canceled?: boolean; error?: string; dataUrl?: string }>(
           'profiles_pick_avatar',

@@ -101,4 +101,36 @@ mod tests {
         cache.put_audio_buffer("k1", &[0u8; 512], "webm", "audio/webm", Some("opus"), None).unwrap();
         assert!(cache.get_disk_audio("k1").is_some());
     }
+
+    #[test]
+    fn prefetch_and_cache_bg_never_panic_outside_tokio() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = spotibai_db::Database::open_in_memory(&tmp.path().to_string_lossy()).unwrap();
+        let sources = SourceService::new(
+            db,
+            tmp.path().to_path_buf(),
+            tmp.path().to_path_buf(),
+            None,
+            Some(1),
+        );
+        let track = make_track("yt:dQw4w9WgXcQ", "Test", "Artist", 180_000.0, SearchSource::Ytmusic);
+        assert_eq!(sources.prefetch_tracks(vec![track.clone()]), 0);
+        let stream = ResolvedAudioStream {
+            url: "https://example.com/audio.webm".into(),
+            mime_type: "audio/webm".into(),
+            codec: "opus".into(),
+            itag: Some(251),
+            bitrate_kbps: Some(128.0),
+            sample_rate: Some(48_000),
+            content_length: Some(1024),
+            loudness_db: None,
+            headers: std::collections::HashMap::new(),
+            expires_at_ms: i64::MAX,
+            is_hls: false,
+            is_direct_file: false,
+            capped_at_1mib: false,
+            provider: "test".into(),
+        };
+        sources.media_cache.cache_audio_in_background("k_bg".into(), stream, Some(track));
+    }
 }

@@ -51,6 +51,7 @@ pub struct SourceService {
     favorites_repo: FavoritesRepo,
     stream_cache: Arc<Mutex<LruCache<String, ResolvedAudioStream>>>,
     search_mem_cache: Arc<Mutex<LruCache<String, (SearchResult, i64)>>>,
+    runtime_handle: Arc<Mutex<Option<tokio::runtime::Handle>>>,
 }
 
 impl SourceService {
@@ -116,7 +117,13 @@ impl SourceService {
             favorites_repo,
             stream_cache: Arc::new(Mutex::new(LruCache::new(NonZeroUsize::new(MAX_MEM_STREAM_CACHE).unwrap()))),
             search_mem_cache: Arc::new(Mutex::new(LruCache::new(NonZeroUsize::new(250).unwrap()))),
+            runtime_handle: Arc::new(Mutex::new(None)),
         }
+    }
+
+    pub fn set_runtime_handle(&self, handle: tokio::runtime::Handle) {
+        self.media_cache.set_runtime_handle(handle.clone());
+        *self.runtime_handle.lock() = Some(handle);
     }
 
     pub fn engine_status(&self) -> AudioEngineStatus {
@@ -464,10 +471,18 @@ impl SourceService {
             .filter(|t| t.source != SearchSource::Local && !t.identifier.starts_with("local:"))
             .take(4)
             .collect();
+        let handle = self
+            .runtime_handle
+            .lock()
+            .clone()
+            .or_else(|| tokio::runtime::Handle::try_current().ok());
+        let Some(handle) = handle else {
+            return 0;
+        };
         let count = filtered.len();
         for (idx, track) in filtered.into_iter().enumerate() {
             let this = self.clone();
-            tokio::spawn(async move {
+            handle.spawn(async move {
                 let cache_key = format!("{}::opus", track.identifier);
                 if let Ok(stream) = this.resolve_stream(&track, AudioPrefer::Opus, false, false).await {
                     if idx == 0 && !this.media_cache.is_background_throttled() {

@@ -52,6 +52,7 @@ pub struct MediaCacheService {
     hot_cap_bytes: Arc<AtomicU64>,
     hot: Arc<Mutex<(LruCache<String, HotEntry>, u64)>>,
     in_flight: Arc<Mutex<HashSet<String>>>,
+    runtime_handle: Arc<Mutex<Option<tokio::runtime::Handle>>>,
 }
 
 impl MediaCacheService {
@@ -77,7 +78,12 @@ impl MediaCacheService {
             hot_cap_bytes: Arc::new(AtomicU64::new(10 * 1024 * 1024)),
             hot: Arc::new(Mutex::new((LruCache::unbounded(), 0))),
             in_flight: Arc::new(Mutex::new(HashSet::new())),
+            runtime_handle: Arc::new(Mutex::new(None)),
         }
+    }
+
+    pub fn set_runtime_handle(&self, handle: tokio::runtime::Handle) {
+        *self.runtime_handle.lock() = Some(handle);
     }
 
     pub fn cache_dir(&self) -> &Path {
@@ -220,8 +226,18 @@ impl MediaCacheService {
             return;
         }
 
+        let handle = self
+            .runtime_handle
+            .lock()
+            .clone()
+            .or_else(|| tokio::runtime::Handle::try_current().ok());
+        let Some(handle) = handle else {
+            self.in_flight.lock().remove(&cache_key);
+            return;
+        };
+
         let this = self.clone();
-        tokio::spawn(async move {
+        handle.spawn(async move {
             let _ = this.download_to_disk(&cache_key, &stream, track).await;
             this.in_flight.lock().remove(&cache_key);
         });

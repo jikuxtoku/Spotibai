@@ -32,8 +32,8 @@ fn parse_filter_source(s: Option<&str>) -> SearchFilterSource {
 }
 
 #[tauri::command]
-pub fn sources_get_status(state: State<'_, AppState>) -> AudioEngineStatus {
-    state.sources.engine_status()
+pub async fn sources_get_status(state: State<'_, AppState>) -> Result<AudioEngineStatus, String> {
+    Ok(state.sources.engine_status())
 }
 
 #[tauri::command]
@@ -56,8 +56,10 @@ pub async fn sources_update_ytdlp(
 }
 
 #[tauri::command]
-pub fn sources_get_spotify_status(state: State<'_, AppState>) -> SpotifyCredentialsResponse {
-    state.sources.spotify.credentials_status()
+pub async fn sources_get_spotify_status(
+    state: State<'_, AppState>,
+) -> Result<SpotifyCredentialsResponse, String> {
+    Ok(state.sources.spotify.credentials_status())
 }
 
 #[tauri::command]
@@ -106,15 +108,20 @@ pub async fn search_tracks(
 }
 
 #[tauri::command]
-pub fn search_instant(
+pub async fn search_instant(
     state: State<'_, AppState>,
     query: String,
     limit: Option<usize>,
-) -> serde_json::Value {
-    let tracks = state
-        .sources
-        .search_instant_local(&query, limit.unwrap_or(12).clamp(1, 30));
-    serde_json::json!({ "tracks": tracks })
+) -> Result<serde_json::Value, String> {
+    let st = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let tracks = st
+            .sources
+            .search_instant_local(&query, limit.unwrap_or(12).clamp(1, 30));
+        serde_json::json!({ "tracks": tracks })
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -143,9 +150,12 @@ pub async fn sources_resolve_url(
 }
 
 #[tauri::command]
-pub fn audio_prefetch(state: State<'_, AppState>, tracks: Vec<Track>) -> serde_json::Value {
+pub async fn audio_prefetch(
+    state: State<'_, AppState>,
+    tracks: Vec<Track>,
+) -> Result<serde_json::Value, String> {
     let queued = state.sources.prefetch_tracks(tracks);
-    serde_json::json!({ "queued": queued })
+    Ok(serde_json::json!({ "queued": queued }))
 }
 
 #[tauri::command]
@@ -291,25 +301,33 @@ pub async fn diagnostics_get(state: State<'_, AppState>) -> Result<serde_json::V
 }
 
 #[tauri::command]
-pub fn diagnostics_client_event(state: State<'_, AppState>, event: ClientDiagnosticEvent) {
+pub async fn diagnostics_client_event(
+    state: State<'_, AppState>,
+    event: ClientDiagnosticEvent,
+) -> Result<(), String> {
     state.sources.diagnostics.record(
         event.level,
         &format!("{:?}", event.stage),
         event.message,
     );
+    Ok(())
 }
 
 #[tauri::command]
-pub fn diagnostics_set_subscribed(state: State<'_, AppState>, subscribed: bool) {
+pub async fn diagnostics_set_subscribed(
+    state: State<'_, AppState>,
+    subscribed: bool,
+) -> Result<(), String> {
     state
         .sources
         .diagnostics
         .set_subscriber_count(if subscribed { 1 } else { 0 });
+    Ok(())
 }
 
 #[tauri::command]
-pub fn remote_get_status(state: State<'_, AppState>) -> RemoteStatus {
-    state.sources.lan_remote.status()
+pub async fn remote_get_status(state: State<'_, AppState>) -> Result<RemoteStatus, String> {
+    Ok(state.sources.lan_remote.status())
 }
 
 #[tauri::command]

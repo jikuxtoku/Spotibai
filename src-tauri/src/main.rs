@@ -57,6 +57,7 @@ fn main() {
         .build()
         .expect("Failed to build Tokio runtime");
     let runtime_handle = rt.handle().clone();
+    tauri::async_runtime::set(runtime_handle.clone());
 
     let default_appdata_dir = std::env::var_os("APPDATA")
         .map(std::path::PathBuf::from)
@@ -114,6 +115,7 @@ fn main() {
         None,
         initial_prefs.max_cache_size_gb,
     );
+    sources.set_runtime_handle(runtime_handle.clone());
     let audio = PlaybackCoordinator::new(runtime_handle.clone(), db.clone(), sources.clone());
     audio.set_crossfade(
         initial_prefs.crossfade_enabled,
