@@ -52,7 +52,6 @@ url = "2"
 regex = "1"
 parking_lot = "0.13"
 lru = "0.19"
-compact_str = { version = "0.10", features = ["serde"] }
 qrcode = "0.15"
 
 # Database
@@ -61,7 +60,6 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 # Audio, DSP & Media Metadata
 symphonia = { version = "0.6", features = ["all"] }
 symphonia-opus = "0.1"
-rubato = "5.1"
 rtrb = "0.4"
 realfft = "3.5"
 lofty = "0.26"
@@ -86,6 +84,7 @@ windows = { version = "0.62.2", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
     "Win32_System_Power",
     "Win32_System_ProcessStatus",

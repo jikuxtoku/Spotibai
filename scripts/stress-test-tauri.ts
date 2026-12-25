@@ -23,15 +23,19 @@ function samplePrivateWsAndHandles(hostPid: number): {
   hostPrivateMb: number;
   handles: number;
   ytDlp: number;
+  roles: Array<{ role: string; privateWsMb: number; handles: number }>;
 } {
   const ps = `
 $hostPid = ${hostPid}
-$all = Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId
+$all = Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine
 $byP = @{}
+$meta = @{}
 foreach ($p in $all) {
+  $id = [int]$p.ProcessId
   $pp = [int]$p.ParentProcessId
+  $meta[$id] = $p
   if (-not $byP.ContainsKey($pp)) { $byP[$pp] = @() }
-  $byP[$pp] += [int]$p.ProcessId
+  $byP[$pp] += $id
 }
 $pids = New-Object System.Collections.Generic.HashSet[int]
 $q = New-Object System.Collections.Generic.Queue[int]
@@ -42,15 +46,36 @@ while ($q.Count -gt 0) {
     foreach ($c in $byP[$cur]) { $q.Enqueue($c) }
   }
 }
-$procs = foreach ($id in $pids) { Get-Process -Id $id -ErrorAction SilentlyContinue }
-$hp = $procs | Where-Object { $_.Id -eq $hostPid } | Select-Object -First 1
+$procs = @{}
+foreach ($id in $pids) {
+  $gp = Get-Process -Id $id -ErrorAction SilentlyContinue
+  if ($gp) { $procs[$id] = $gp }
+}
+$perf = Get-CimInstance Win32_PerfFormattedData_PerfProc_Process | Where-Object { $pids.Contains([int]$_.IDProcess) }
+$hp = $perf | Where-Object { [int]$_.IDProcess -eq $hostPid } | Select-Object -First 1
 $yt = (Get-Process -Name 'yt-dlp' -ErrorAction SilentlyContinue | Measure-Object).Count
+$roles = @()
+foreach ($row in $perf) {
+  $id = [int]$row.IDProcess
+  $m = $meta[$id]
+  $cmd = if ($m -and $m.CommandLine) { [string]$m.CommandLine } else { '' }
+  $role = if ($id -eq $hostPid) { 'rust-host' }
+    elseif ($cmd -match '--type=([^\\s]+)') { $Matches[1] }
+    else { 'wv2-browser' }
+  $h = if ($procs.ContainsKey($id)) { [int]$procs[$id].HandleCount } else { 0 }
+  $roles += [PSCustomObject]@{
+    role = $role
+    privateWsMb = [math]::Round([double]$row.WorkingSetPrivate / 1MB, 2)
+    handles = $h
+  }
+}
 [PSCustomObject]@{
-  totalPrivateMb = [math]::Round(($procs | Measure-Object PrivateMemorySize64 -Sum).Sum / 1MB, 2)
-  hostPrivateMb = if ($hp) { [math]::Round($hp.PrivateMemorySize64 / 1MB, 2) } else { 0 }
-  handles = [int]($procs | Measure-Object HandleCount -Sum).Sum
+  totalPrivateMb = [math]::Round(($perf | Measure-Object WorkingSetPrivate -Sum).Sum / 1MB, 2)
+  hostPrivateMb = if ($hp) { [math]::Round([double]$hp.WorkingSetPrivate / 1MB, 2) } else { 0 }
+  handles = [int]($procs.Values | Measure-Object HandleCount -Sum).Sum
   ytDlp = [int]$yt
-} | ConvertTo-Json -Compress
+  roles = $roles
+} | ConvertTo-Json -Depth 3 -Compress
 `;
   const res = spawnSync('powershell.exe', ['-NoProfile', '-Command', ps], {
     encoding: 'utf8',
@@ -60,7 +85,7 @@ $yt = (Get-Process -Name 'yt-dlp' -ErrorAction SilentlyContinue | Measure-Object
   try {
     return JSON.parse((res.stdout || '').trim());
   } catch {
-    return { totalPrivateMb: 0, hostPrivateMb: 0, handles: 0, ytDlp: 0 };
+    return { totalPrivateMb: 0, hostPrivateMb: 0, handles: 0, ytDlp: 0, roles: [] };
   }
 }
 
@@ -139,27 +164,29 @@ async function main(): Promise<void> {
     const samples = [await collect(0)];
     const navLabels = ['Home', 'Search', 'Library', 'Settings'];
 
+    const includeMini = !process.argv.includes('--no-mini');
     for (let c = 1; c <= totalCycles; c++) {
       await page.evaluate(
-        ({ label, vol }) => {
+        async ({ label, vol }) => {
           const btn = Array.from(document.querySelectorAll('button')).find((b) =>
             (b.textContent || '').trim().includes(label),
           );
           btn?.click();
           const api = window.reZero;
           if (api?.preferences) {
-            void api.preferences.set({ crossfadeDurationSec: (vol % 12) + 1 }).catch(() => undefined);
+            await api.preferences.set({ crossfadeDurationSec: (vol % 12) + 1 }).catch(() => undefined);
           }
         },
         { label: navLabels[c % navLabels.length]!, vol: c },
       );
 
-      if (c % 25 === 0) {
-        // Exercise mini-player open/close lifecycle & theme switching occasionally
+      if (includeMini && c % 25 === 0) {
+        // Exercise mini-player open/close lifecycle with realistic settle window
         await page.evaluate(async () => {
           await window.reZero?.windowControls?.setMiniMode?.(true).catch(() => undefined);
-          await new Promise((r) => setTimeout(r, 40));
+          await new Promise((r) => setTimeout(r, 120));
           await window.reZero?.windowControls?.setMiniMode?.(false).catch(() => undefined);
+          await new Promise((r) => setTimeout(r, 60));
         });
       }
 
@@ -171,12 +198,40 @@ async function main(): Promise<void> {
     const first = samples[0]!;
     const last = samples[samples.length - 1]!;
     const wsDelta = Math.round((last.totalPrivateMb - first.totalPrivateMb) * 100) / 100;
+    const hostDelta = Math.round((last.hostPrivateMb - first.hostPrivateMb) * 100) / 100;
     const handleDelta = last.handles - first.handles;
+
+    const sumByRole = (roles: Array<{ role: string; privateWsMb: number; handles: number }>) => {
+      const m = new Map<string, { mb: number; handles: number; count: number }>();
+      for (const r of roles) {
+        const cur = m.get(r.role) ?? { mb: 0, handles: 0, count: 0 };
+        cur.mb += r.privateWsMb;
+        cur.handles += r.handles;
+        cur.count += 1;
+        m.set(r.role, cur);
+      }
+      return m;
+    };
+    const r0 = sumByRole(first.roles);
+    const r1 = sumByRole(last.roles);
+    const allRoles = Array.from(new Set([...r0.keys(), ...r1.keys()])).sort();
 
     console.log('\n=== Stress Test Summary ===');
     console.log(`Total Private WS Delta: ${wsDelta >= 0 ? '+' : ''}${wsDelta.toFixed(2)} MB (target <= 1.00 MB)`);
+    console.log(`Rust Host Private Delta:${hostDelta >= 0 ? ' +' : ' '}${hostDelta.toFixed(2)} MB (${first.hostPrivateMb.toFixed(2)} -> ${last.hostPrivateMb.toFixed(2)} MB)`);
     console.log(`Handle Delta:           ${handleDelta >= 0 ? '+' : ''}${handleDelta}`);
+    console.log(`DOM Node Delta:         ${last.domCount - first.domCount >= 0 ? '+' : ''}${last.domCount - first.domCount} (${first.domCount} -> ${last.domCount})`);
     console.log(`Leaked yt-dlp.exe:      ${last.ytDlp}`);
+    console.log('\nPer-role breakdown (cycle 0 -> final):');
+    for (const role of allRoles) {
+      const a = r0.get(role) ?? { mb: 0, handles: 0, count: 0 };
+      const b = r1.get(role) ?? { mb: 0, handles: 0, count: 0 };
+      const dMb = b.mb - a.mb;
+      const dH = b.handles - a.handles;
+      console.log(
+        `  ${role.padEnd(18)} ${a.mb.toFixed(2).padStart(7)} -> ${b.mb.toFixed(2).padStart(7)} MB (${dMb >= 0 ? '+' : ''}${dMb.toFixed(2)}) | handles ${a.handles} -> ${b.handles} (${dH >= 0 ? '+' : ''}${dH})`,
+      );
+    }
     await browser.close().catch(() => undefined);
 
     if (last.ytDlp > 0) {
@@ -184,7 +239,12 @@ async function main(): Promise<void> {
     }
   } finally {
     spawnSync('taskkill', ['/PID', String(hostPid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-    fs.rmSync(tempDir, { recursive: true, force: true });
+    await new Promise((r) => setTimeout(r, 250));
+    try {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    } catch {
+      // Transient Windows file lock on WebView2 profile immediately after taskkill
+    }
   }
 }
 

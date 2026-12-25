@@ -380,11 +380,11 @@ fn main() {
             // Build system tray
             let _ = build_tray(&handle, st.clone());
 
-            // 200 ms anti-flicker splash floor (Phase 2.2 tuned for < 350 ms cold startup)
+            // 120 ms anti-flicker splash floor (Phase 2.3 tuned for < 350 ms cold startup)
             let h_reveal = handle.clone();
             let st_reveal = st.clone();
             st.runtime_handle.spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                tokio::time::sleep(std::time::Duration::from_millis(120)).await;
                 let _ = h_reveal.emit("backend:status", st_reveal.engine_status.read().clone());
                 if !st_reveal.main_ready_revealed.swap(true, Ordering::SeqCst) {
                     let h2 = h_reveal.clone();
@@ -393,6 +393,26 @@ fn main() {
                         crate::windows::destroy_splash_window(&h2);
                         crate::commands::window::restore_main_window(&h2, &st2);
                     });
+                }
+
+                // Benchmark helper: allows measuring non-CDP TrySuspend() cleanly without DevTools attached
+                if let Ok(raw) = std::env::var("SPOTIBAI_AUTO_HIDE_MS") {
+                    if let Ok(ms) = raw.parse::<u64>() {
+                        if ms > 0 {
+                            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                            let h_hide = h_reveal.clone();
+                            let st_hide = st_reveal.clone();
+                            let _ = h_reveal.run_on_main_thread(move || {
+                                if let Some(w) = h_hide.get_webview_window("main") {
+                                    let _ = w.hide();
+                                    st_hide.window_visible.store(false, Ordering::Relaxed);
+                                    st_hide.window_focused.store(false, Ordering::Relaxed);
+                                    let _ = w.emit("window:visibility-changed", false);
+                                    crate::windows::schedule_main_webview_suspend(&h_hide, &st_hide, 2500);
+                                }
+                            });
+                        }
+                    }
                 }
             });
 

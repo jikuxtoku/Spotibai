@@ -264,7 +264,7 @@ pub fn suspend_main_webview_now(app: &AppHandle, state: &AppState) {
             let controller = wv.controller();
             let _ = spotibai_platform_win::webview2_suspend::suspend_webview2(&controller);
         });
-        spotibai_platform_win::trim_current_working_set();
+        spotibai_platform_win::trim_process_tree_working_set();
     }
     #[cfg(not(windows))]
     let _ = app;

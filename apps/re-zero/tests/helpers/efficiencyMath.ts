@@ -28,12 +28,6 @@ export interface ComputeEfficiencyInput {
   windowVisible: boolean;
 }
 
-/**
- * Pure state matrix helper for Efficiency Mode (unit-testable in Node without Electron).
- * - `'on'`  -> always active (`manual`)
- * - `'off'` -> never active (`inactive`); background window compositor silence is handled separately
- * - `'auto'` -> active on battery, Windows power saver, fullscreen game, hidden/minimized, or unfocused
- */
 export function computeEfficiencyState(input: ComputeEfficiencyInput): EfficiencyRuntimeState {
   let active = false;
   let reason: EfficiencyReason = 'inactive';

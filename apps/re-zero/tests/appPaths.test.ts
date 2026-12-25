@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { isValidProfileId, resolveAppPaths, resolveProfilePaths } from '../electron/paths.js';
+import { isValidProfileId, resolveAppPaths, resolveProfilePaths } from './helpers/paths.js';
 
 describe('resolveAppPaths (Installer vs Zero-Trace Portable Mode)', () => {
   it('routes all user data, binaries, and caches to defaultUserDataDir in Installer mode', () => {

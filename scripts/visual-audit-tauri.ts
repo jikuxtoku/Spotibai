@@ -220,7 +220,12 @@ async function main(): Promise<void> {
     await browser.close().catch(() => undefined);
   } finally {
     spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-    fs.rmSync(tempDir, { recursive: true, force: true });
+    await new Promise((r) => setTimeout(r, 250));
+    try {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    } catch {
+      // Transient Windows file lock on WebView2 profile immediately after taskkill
+    }
   }
 }
 

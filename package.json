@@ -3,7 +3,7 @@
   "version": "2.1.0",
   "private": true,
   "type": "module",
-  "description": "Spotibai — Standalone Windows desktop music player & in-process multi-source audio engine monorepo",
+  "description": "Spotibai — Standalone Windows desktop music player (Tauri v2 + 100% Native Rust)",
   "workspaces": [
     "packages/*",
     "apps/*"
@@ -12,23 +12,19 @@
     "node": ">=24.0.0"
   },
   "scripts": {
-    "setup": "tsx scripts/setup.ts",
-    "dev": "tsx scripts/dev.ts",
+    "dev": "npx tauri dev",
     "build:shared": "npm --workspace=@kaijin-re-zero/shared run build",
-    "build:kaijin": "npm run build:shared && npm --workspace=@kaijin-re-zero/kaijin run build",
-    "build:re-zero": "npm run build:shared && npm --workspace=@kaijin-re-zero/re-zero run build && npm --workspace=@kaijin-re-zero/re-zero run dist:win -- -c.electronVersion=45.6.1",
-    "dist": "tsx scripts/dist.ts",
-    "build": "npm run build:shared && npm --workspace=@kaijin-re-zero/kaijin run build && npm --workspace=@kaijin-re-zero/re-zero run build",
-    "typecheck": "npm run build:shared && npm --workspace=@kaijin-re-zero/kaijin run typecheck && npm --workspace=@kaijin-re-zero/re-zero run typecheck",
-    "test": "tsx scripts/run-tests.ts",
-    "bench": "tsx scripts/bench.ts",
-    "perf-bench": "tsx scripts/perf-bench.ts",
-    "stress": "tsx scripts/stress-test.ts"
+    "build:renderer": "npm --workspace=@kaijin-re-zero/re-zero run build:renderer",
+    "build:rust": "cargo build -p spotibai --release --features custom-protocol",
+    "build": "npm run build:shared && npm run build:renderer && npm run build:rust",
+    "dist": "npx tauri build",
+    "typecheck": "npm run build:shared && npm --workspace=@kaijin-re-zero/re-zero run typecheck",
+    "test": "npx tsx --test apps/re-zero/tests/*.test.ts && cargo test --workspace",
+    "perf-bench": "tsx scripts/perf-bench-tauri.ts",
+    "stress": "tsx scripts/stress-test-tauri.ts"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
-    "concurrently": "^10.1.0",
-    "dotenv": "^18.0.10",
     "playwright-core": "^1.66.0",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3"

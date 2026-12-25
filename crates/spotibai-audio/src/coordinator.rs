@@ -1,4 +1,3 @@
-use std::fs::File;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -17,7 +16,7 @@ use spotibai_sources::{AudioPrefer, SourceService};
 use crate::decoder::{spawn_decoder, DeckDecoderHandle, DECK_RING_SAMPLES};
 use crate::dsp::{DspChain, CANONICAL_SAMPLE_RATE};
 use crate::error::{AudioError, AudioResult};
-use crate::source_reader::{ArcBytesSource, HttpRangeSource, OwnedTempFileSource};
+use crate::source_reader::{ArcBytesSource, HttpRangeSource, MmapFileSource, OwnedTempFileSource};
 use crate::wasapi::{enumerate_output_devices, start_wasapi_render, AudioOutputDeviceInfo, WasapiOutputHandle};
 
 const IDLE_SUSPEND_SECS: u64 = 30;
@@ -517,19 +516,19 @@ impl PlaybackCoordinator {
             let ext = mime_to_ext(&mime).to_string();
             return Ok((Box::new(ArcBytesSource::new(bytes)), Some(mime), Some(ext), track.loudness_db, codec.unwrap_or_else(|| "opus".into())));
         }
-        // 2. SSD disk cache
+        // 2. SSD disk cache (zero-copy mmap with File fallback)
         if let Some((path, mime, codec)) = self.sources.media_cache.get_disk_audio(&cache_key) {
-            let file = File::open(&path)?;
+            let src = MmapFileSource::open_with_fallback(&path)?;
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("webm").to_string();
-            return Ok((Box::new(file), Some(mime), Some(ext.clone()), track.loudness_db, codec.unwrap_or(ext)));
+            return Ok((src, Some(mime), Some(ext.clone()), track.loudness_db, codec.unwrap_or(ext)));
         }
         // 3. Remote / Local resolution
         let stream = self.sources.resolve_stream(track, AudioPrefer::Opus, false, force_yt_dlp).await?;
         if stream.is_direct_file {
             let path = std::path::PathBuf::from(&stream.url);
-            let file = File::open(&path)?;
+            let src = MmapFileSource::open_with_fallback(&path)?;
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("flac").to_string();
-            return Ok((Box::new(file), Some(stream.mime_type), Some(ext), stream.loudness_db, stream.codec));
+            return Ok((src, Some(stream.mime_type), Some(ext), stream.loudness_db, stream.codec));
         }
         if stream.is_hls {
             let asset = Arc::new(self.sources.hls.assemble(&stream.url).await?);

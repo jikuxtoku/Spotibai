@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { computeEfficiencyState } from '../electron/efficiencyMath.js';
+import { computeEfficiencyState } from './helpers/efficiencyMath.js';
 import { filterSettingsNav } from '../src/lib/settingsSearch.js';
 
 describe('efficiencyMode', () => {

@@ -1,8 +1,10 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
 use std::sync::Arc;
 use bytes::Bytes;
+use memmap2::Mmap;
 use reqwest::Client;
 use symphonia::core::io::MediaSource;
 use tokio::runtime::Handle;
@@ -217,6 +219,71 @@ impl MediaSource for HttpRangeSource {
     }
     fn byte_len(&self) -> Option<u64> {
         self.total_len
+    }
+}
+
+/// Zero-copy memory-mapped file `MediaSource` for local music & SSD-cached audio files.
+/// Avoids redundant heap staging buffers; OS pages directly out of the file cache!
+pub struct MmapFileSource {
+    mmap: Mmap,
+    pos: usize,
+}
+
+impl MmapFileSource {
+    pub fn open(path: &Path) -> std::io::Result<Self> {
+        let file = File::open(path)?;
+        let len = file.metadata()?.len();
+        if len == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "cannot mmap empty file",
+            ));
+        }
+        let mmap = unsafe { Mmap::map(&file)? };
+        Ok(Self { mmap, pos: 0 })
+    }
+
+    pub fn open_with_fallback(path: &Path) -> std::io::Result<Box<dyn MediaSource>> {
+        match Self::open(path) {
+            Ok(m) => Ok(Box::new(m)),
+            Err(_) => Ok(Box::new(File::open(path)?)),
+        }
+    }
+}
+
+impl Read for MmapFileSource {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.pos >= self.mmap.len() {
+            return Ok(0);
+        }
+        let n = (self.mmap.len() - self.pos).min(buf.len());
+        buf[..n].copy_from_slice(&self.mmap[self.pos..self.pos + n]);
+        self.pos += n;
+        Ok(n)
+    }
+}
+
+impl Seek for MmapFileSource {
+    fn seek(&mut self, style: SeekFrom) -> std::io::Result<u64> {
+        let next = match style {
+            SeekFrom::Start(p) => p as i128,
+            SeekFrom::End(d) => self.mmap.len() as i128 + d as i128,
+            SeekFrom::Current(d) => self.pos as i128 + d as i128,
+        };
+        if next < 0 {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "negative seek"));
+        }
+        self.pos = (next as usize).min(self.mmap.len());
+        Ok(self.pos as u64)
+    }
+}
+
+impl MediaSource for MmapFileSource {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.mmap.len() as u64)
     }
 }
 

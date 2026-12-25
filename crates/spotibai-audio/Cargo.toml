@@ -9,7 +9,6 @@ spotibai-db.workspace = true
 spotibai-sources.workspace = true
 symphonia.workspace = true
 symphonia-opus.workspace = true
-rubato.workspace = true
 rtrb.workspace = true
 realfft.workspace = true
 memmap2.workspace = true

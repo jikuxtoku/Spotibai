@@ -363,19 +363,20 @@ async function main(): Promise<void> {
     await new Promise((r) => setTimeout(r, 800));
   }
 
-  // 3. Hidden / TrySuspend RAM / CPU / GPU / VRAM
+  // 3. TRUE Non-CDP Hidden / TrySuspend RAM / CPU / GPU / VRAM (uses SPOTIBAI_AUTO_HIDE_MS)
   let hiddenMetrics: Record<string, unknown> = {};
   if (enableSuspend) {
-    const { child: suspChild } = await launchSpotibai(exePath, tempDir, true, true);
+    const suspEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      SPOTIBAI_PORTABLE_DIR: tempDir,
+      SPOTIBAI_ENABLE_SUSPEND: '1',
+      SPOTIBAI_DISABLE_SUSPEND: '0',
+      SPOTIBAI_AUTO_HIDE_MS: '1800',
+    };
+    const suspChild = spawn(exePath, [], { env: suspEnv, stdio: 'ignore', windowsHide: false });
     const suspPid = suspChild.pid!;
     try {
-      const browser = await waitForCdp(CDP_PORT, 15000);
-      const mainPage = await waitForMainPage(browser);
-      await mainPage.evaluate(() => {
-        void window.reZero?.windowControls?.close?.();
-      });
-      await browser.close().catch(() => undefined);
-      await new Promise((r) => setTimeout(r, 5000)); // Past 2.5 s TrySuspend debounce + working-set trim
+      await new Promise((r) => setTimeout(r, 6500)); // 1.8s auto-hide + 2.5s TrySuspend debounce + trim settle
       const hid0 = sampleProcessTree(suspPid);
       const hidStart = Date.now();
       await new Promise((r) => setTimeout(r, 10_000));

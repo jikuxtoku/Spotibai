@@ -33,3 +33,6 @@ music/*
 Thumbs.db
 *.log
 npm-debug.log*
+
+# Local visual audit screenshot artifacts
+docs/phase*-screenshots/

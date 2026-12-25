@@ -1,0 +1,162 @@
+{
+  "label": "phase2-final",
+  "timestamp": "2026-12-25T02:51:39.046Z",
+  "exePath": "C:\\Users\\JIN\\.gemini\\antigravity\\scratch\\Spotibai\\target\\release\\spotibai.exe",
+  "exeSizeMb": 20.16,
+  "enableSuspend": true,
+  "startupMs": {
+    "samples": [
+      800.2,
+      434.5,
+      403.7,
+      499.2,
+      402.9
+    ],
+    "p50": 434.5,
+    "p95": 800.2,
+    "max": 800.2,
+    "engineP50": 17
+  },
+  "ipcMetrics": {
+    "prefsGetP50Ms": 0.9,
+    "backendStatusP50Ms": 0.8
+  },
+  "cdpAudit": {
+    "rafPerSecIdle": 181,
+    "layoutCountDelta": 0,
+    "recalcStyleDelta": 0,
+    "jsHeapUsedMb": 12.73,
+    "pagesOpenAfterSplash": 1
+  },
+  "idleVisible": {
+    "durationSec": 15,
+    "cpuAvgPct": 0.03,
+    "hostPrivateWsMb": 6.16,
+    "webviewCount": 6,
+    "webviewPrivateWsMb": 159.05,
+    "totalPrivateWsMb": 165.21,
+    "totalCommitMb": 482.07,
+    "totalWorkingMb": 454.73,
+    "gpuPct": 0,
+    "gpuDedicatedMb": 241.98,
+    "gpuSharedMb": 4.91,
+    "handles": 3187,
+    "ytDlpCount": 0,
+    "roles": [
+      {
+        "pid": 7036,
+        "role": "rust-host",
+        "privateWsMb": 6.16,
+        "commitMb": 8.4,
+        "workingSetMb": 39.54
+      },
+      {
+        "pid": 11696,
+        "role": "wv2-browser",
+        "privateWsMb": 22.29,
+        "commitMb": 29.86,
+        "workingSetMb": 106.14
+      },
+      {
+        "pid": 12284,
+        "role": "crashpad-handler",
+        "privateWsMb": 1.6,
+        "commitMb": 2.64,
+        "workingSetMb": 10.06
+      },
+      {
+        "pid": 14120,
+        "role": "gpu-process",
+        "privateWsMb": 36.98,
+        "commitMb": 322.42,
+        "workingSetMb": 90.86
+      },
+      {
+        "pid": 11484,
+        "role": "utility",
+        "privateWsMb": 5.5,
+        "commitMb": 10.36,
+        "workingSetMb": 37.63
+      },
+      {
+        "pid": 6148,
+        "role": "utility",
+        "privateWsMb": 2.77,
+        "commitMb": 8.17,
+        "workingSetMb": 20.46
+      },
+      {
+        "pid": 6872,
+        "role": "renderer",
+        "privateWsMb": 89.9,
+        "commitMb": 100.22,
+        "workingSetMb": 150.04
+      }
+    ]
+  },
+  "idleHiddenSuspended": {
+    "cpuAvgPct": 0.01,
+    "hostPrivateWsMb": 0.76,
+    "webviewCount": 6,
+    "webviewPrivateWsMb": 51.63,
+    "totalPrivateWsMb": 52.39,
+    "totalCommitMb": 389.79,
+    "totalWorkingMb": 96.98,
+    "gpuPct": 0,
+    "gpuDedicatedMb": 191.19,
+    "gpuSharedMb": 5.75,
+    "handles": 3240,
+    "ytDlpCount": 0,
+    "roles": [
+      {
+        "pid": 13104,
+        "role": "rust-host",
+        "privateWsMb": 0.76,
+        "commitMb": 8.36,
+        "workingSetMb": 1.47
+      },
+      {
+        "pid": 13676,
+        "role": "wv2-browser",
+        "privateWsMb": 8.31,
+        "commitMb": 32.28,
+        "workingSetMb": 26.09
+      },
+      {
+        "pid": 3724,
+        "role": "crashpad-handler",
+        "privateWsMb": 0.07,
+        "commitMb": 2.64,
+        "workingSetMb": 0.12
+      },
+      {
+        "pid": 5404,
+        "role": "gpu-process",
+        "privateWsMb": 2.58,
+        "commitMb": 269.75,
+        "workingSetMb": 5.48
+      },
+      {
+        "pid": 10428,
+        "role": "utility",
+        "privateWsMb": 2.82,
+        "commitMb": 10.14,
+        "workingSetMb": 15.47
+      },
+      {
+        "pid": 640,
+        "role": "utility",
+        "privateWsMb": 0.02,
+        "commitMb": 7.24,
+        "workingSetMb": 0.02
+      },
+      {
+        "pid": 13040,
+        "role": "renderer",
+        "privateWsMb": 37.84,
+        "commitMb": 59.38,
+        "workingSetMb": 48.33
+      }
+    ]
+  }
+}

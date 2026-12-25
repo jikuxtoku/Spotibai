@@ -28,10 +28,6 @@ export function isValidProfileId(profileId: string): boolean {
   return typeof profileId === 'string' && SAFE_PROFILE_ID_RE.test(profileId);
 }
 
-/**
- * Resolves portable-safe per-profile directories strictly inside `<dataDir>/profiles/<profileId>`.
- * Rejects any path-traversal or invalid profile ID.
- */
 export function resolveProfilePaths(appPaths: AppPaths, profileId: string): ProfilePaths {
   if (!isValidProfileId(profileId)) {
     throw new Error(`Invalid profile ID: ${String(profileId)}`);
@@ -48,10 +44,6 @@ export interface ResolveAppPathsOptions {
   defaultUserDataDir: string;
 }
 
-/**
- * Pure, testable central path resolver for both Installer (%APPDATA%\Spotibai)
- * and zero-trace Portable mode (<PORTABLE_EXECUTABLE_DIR>\data).
- */
 export function resolveAppPaths(options: ResolveAppPathsOptions): AppPaths {
   const portable = options.portableDir?.trim() || '';
   const isPortable = portable.length > 0;

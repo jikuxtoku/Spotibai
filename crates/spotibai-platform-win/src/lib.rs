@@ -11,7 +11,7 @@ pub use paths::AppPaths;
 pub use power::{evaluate_efficiency, query_system_power};
 pub use process_metrics::{
     current_process_metrics, set_current_thread_below_normal, trim_current_working_set,
-    ProcessMetrics,
+    trim_process_tree_working_set, ProcessMetrics,
 };
 pub use smtc::SmtcController;
 pub use window_win32::{
