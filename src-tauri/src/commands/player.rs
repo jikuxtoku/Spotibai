@@ -110,7 +110,7 @@ pub async fn health_get(state: State<'_, AppState>) -> Result<HealthStatus, Stri
     Ok(HealthStatus {
         ok: true,
         service: "kaijin".into(),
-        version: "2.1.0".into(),
+        version: env!("CARGO_PKG_VERSION").into(),
         engine_ready: true,
         audio_engine: state.sources.engine_status(),
         authenticated: true,

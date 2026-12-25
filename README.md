@@ -1,41 +1,32 @@
 # Spotibai
 
-**Spotibai** is a standalone, minimalist Windows desktop music player built with Electron, React, TypeScript, Web Audio API, SQLite, and an **in-process multi-source audio engine** (`youtubei.js` + SoundCloud + Spotify mirroring + bundled `yt-dlp.exe` fallback) — zero Java and zero external server processes required.
+**Spotibai** is a standalone, minimalist Windows desktop music player powered by **Tauri v2 + 100% Native Rust** (native 48 kHz dual-deck WASAPI audio & SIMD DSP engine, bundled SQLite, native Win32 SMTC/DWM/Power integration, and a native multi-source engine for YouTube Music, SoundCloud, Spotify mirroring, and local lossless files) — with zero Electron, zero Node.js runtime, and zero Java required.
 
 ---
 
 ## Key Features
-- **Instant Startup & Zero External Dependencies:** Runs 100% in-process inside Electron with `youtubei.js` and a bundled checksum-verified `yt-dlp.exe` fallback — no Java, no JVM, and no Node.js pre-installation required, cold-starting in under 2 seconds.
-- **Multi-Source Search & Direct URL Playback (YT Music, Spotify, SoundCloud & Local PC):** Parallel fan-out search (`All | YT Music | Spotify | SoundCloud`), instant direct URL paste for tracks, albums, and playlists, zero-config Spotify URL mirroring (plus optional local Spotify OAuth credentials for keyword search & exact ISRCs), and local lossless library scanning (`.flac`/`.wav`/`.mp3`).
-- **Discord-Style Compact Startup Splash:** Frameless transparent `300×350` splash window with live initialization stages, subtle rotating tips, silky handoff to the main window, and an **Open Offline** mode for local library & stats.
-- **Windows Native Media Controls & Output Device Recovery:** Full Windows SMTC volume-flyout & lock-screen controls (`navigator.mediaSession`) with live artwork and seek/skip handlers, automatic audio output device recovery on headphone unplug or Bluetooth switch, and system tray controls (`Minimize to tray on close` off by default for fresh installs).
-- **Audiophile 48 kHz Dual-Deck Web Audio Engine:** Spotify-style `0–12s` equal-power crossfade, 15-band EQ with 16 documented audiophile presets in collapsible groups, pop-free gain ramping, automatic anti-clipping pre-amp headroom + `-1 dBTP` soft-knee limiter, LUFS loudness normalization, Speed/Pitch/Room-Reverb studio, and Windows output device picker (`setSinkId`).
-- **Fluid Liquid Morph UI:** GPU-composited Liquid Morph transitions across views, Speed ↔ EQ panels, and Settings sections; audio-reactive Canvas water-wave progress bar; custom right-click song context menu; Quick Jump (`Ctrl+K`) with inline actions & non-interrupting queueing; dedicated transparent Mini Player; 7 procedural surface textures; and custom background uploads with deterministic k-means WCAG AA (`>= 4.5:1`) auto color sync.
-- **Accurate Listening Stats & Crash-Safe Session Persistence:** Pause/buffer/seek-aware listening tracker with a documented 50% play-counting rule, versioned reversible SQLite migrations with automatic pre-migration backups, and paused-at-position session restore.
-- **Artist Profiles & Discovery:** Click any artist name to view top tracks, albums/releases, and cached popularity rankings powered by YouTube Music metadata.
-- **Low-Power Gaming Mode:** Automatically pauses animations, shaders, and background UI timers when alt-tabbed or minimized so games see zero FPS drops.
-- **Installer + Zero-Trace Portable `.exe`:** Available as both a standard NSIS Windows installer (`%APPDATA%\Spotibai`) and a zero-trace portable `.exe` (`<folder>\data\`).
+- **Instant Startup & Ultra-Light Footprint:** Pure Rust host (`~21 MB` portable `.exe`) + shared Windows WebView2 shell — cold-starting in **~435 ms p50** (engine boot **~17 ms**), **~52 MB** Private WS minimized with `ICoreWebView2_3::TrySuspend()`, **0.01%** idle CPU, and **0%** idle/background GPU.
+- **Native 48 kHz Dual-Deck WASAPI Audio & Zero-Alloc SIMD DSP:** Direct `symphonia` decoding, gapless / `0–12 s` equal-power crossfade dual-deck playback, lock-free SPSC ring buffers (`0` heap allocations on the RT callback), AVX2+FMA / SSE4.2 15-band EQ with 16 audiophile presets, Hermite pitch/speed FX, partitioned FFT room reverb, LUFS loudness normalization, `-1 dBTP` soft-knee limiter, and live WASAPI device recovery.
+- **Multi-Source Search & Direct URL Playback (YT Music, Spotify, SoundCloud & Local PC):** Native Rust InnerTube client, SoundCloud v2 + parallel HLS fMP4 assembler, zero-config `open.spotify.com` URL mirroring (plus optional local OAuth credentials for keyword search & exact ISRCs), local lossless library scanning (`.flac`/`.wav`/`.mp3`/`.ogg`), and optional SHA-256 verified `yt-dlp.exe` failover with Win32 Job Object zero-zombie cleanup.
+- **Windows Native Integration:** Native Win32 `SystemMediaTransportControls` (SMTC) so lock-screen & headset controls work even when WebView2 is suspended, DWM Acrylic/Mica backdrops with gaming-safe Alt-Tab transitions, PowerController (`Efficiency Mode: Off / Automatic / On`), system tray controls, and global hotkeys.
+- **Fluid Liquid Morph UI:** Exact v2.1.0 React 19 / Tailwind CSS v4 / Framer Motion visual identity — GPU-composited Liquid Morph transitions, audio-reactive Canvas water-wave progress bar, Quick Jump (`Ctrl+K`), transparent Mini Player, multi-user profiles, 7 procedural surface textures, and custom background uploads with native Rust SIMD WebP pre-baking and WCAG AA (`>= 4.5:1`) auto color sync.
+- **Accurate Listening Stats & Drop-In SQLite Compatibility:** Pause/buffer/seek-aware listening tracker with a 50% play-counting rule, 15 tables with reversible migrations (`001`–`003`), automatic pre-migration backups, and full compatibility with Spotibai v2.1.0 databases.
+- **Installer + Zero-Trace Portable `.exe`:** Standard NSIS Windows installer (`%APPDATA%\Spotibai`) and standalone portable executable (auto-activates `<exe_dir>\data\` whenever the filename contains `portable` or an adjacent `portable.txt` / `.portable` marker exists).
 
 ---
 
-## Standalone In-Process Audio Architecture
-Spotibai hosts the entire multi-source audio engine, SQLite database, and CORS-safe loopback Range/206 stream proxy **directly inside Electron's main process** (zero JVM, zero child Node servers):
+## Native Rust + Tauri v2 Architecture
 
 ```text
-Electron Renderer (React + PlayerStateMachine + Windows SMTC)
-  └── LocalAudioEngine (48 kHz Dual-Deck Web Audio API + Device Recovery)
-        ├── Deck A / Deck B (equal-power cos/sin crossfade)
-        ├── Speed / Pitch Worklet / Synthetic Room Reverb
-        ├── Auto-Headroom Pre-Amp -> 15-Band BiquadFilter EQ -> -1 dBTP Limiter
-        ├── Perceptual Volume GainNode -> AnalyserNode (Water Wave) -> setSinkId()
-        └── HTTP 206 Bounded Range Proxy <- In-Process Electron Main Engine (127.0.0.1)
-              ├── Local Lossless Files (.flac / .wav / .mp3) & Disk LRU Media Cache
-              ├── SQLite (better-sqlite3 N-API: library, playlists, stats, mirror cache)
-              └── Multi-Source AudioSourceService
-                    ├── YouTube Music / YouTube (youtubei.js in-process)
-                    ├── SoundCloud (public API v2 with cached client_id auto-refresh)
-                    ├── Spotify (zero-config URL/embed + optional OAuth -> YT Music mirror)
-                    └── Bundled yt-dlp.exe (SHA-256 verified fallback & self-updater)
+Tauri v2 WebView2 Shell (React 19 + Tailwind v4 + Framer Motion + Zustand)
+  └── 4 thin boundary adapters (tauriBridge, apiClient, socketClient, localAudioEngine)
+        ├── spotibai:// custom asset protocol (SIMD WebP pre-baked art/backgrounds/textures)
+        └── Typed Tauri IPC / Channels -> Native Rust Host (src-tauri/)
+              ├── spotibai-audio        # 48 kHz dual-deck WASAPI + zero-alloc AVX2/SSE4.2 DSP
+              ├── spotibai-sources      # InnerTube, SoundCloud HLS, Spotify mirror, yt-dlp, cache, lyrics, LAN remote
+              ├── spotibai-db           # Bundled rusqlite (WAL, 15 tables, migrations 001–003)
+              ├── spotibai-platform-win # Win32 SMTC, DWM Acrylic/Mica, PowerController, Tray, Hotkeys, Job Objects
+              └── spotibai-core         # Shared domain types, state machine, EQ presets, palette extractor
 ```
 
 ---
@@ -43,77 +34,56 @@ Electron Renderer (React + PlayerStateMachine + Windows SMTC)
 ## Download (Windows x64)
 Download pre-built Windows binaries from the [GitHub Releases](https://github.com/jikuxtoku/Spotibai/releases) page:
 - **Installer:** `Spotibai-<version>-x64.exe` (Start Menu + Desktop shortcuts, stores user data in `%APPDATA%\Spotibai`)
-- **Portable:** `Spotibai-Portable-<version>.exe` (runs from any folder or USB drive, stores all data — SQLite DB, caches, and self-updated `bin/yt-dlp.exe` — in `data\` next to the executable, leaving nothing in `%APPDATA%` or Registry)
+- **Portable:** `Spotibai-Portable-<version>.exe` (auto-detects portable mode from filename or adjacent `portable.txt` / `.portable` file; stores all data in `data\` next to the executable, leaving nothing in `%APPDATA%` or Registry)
 - **Checksums:** Verify downloads against `SHA256SUMS.txt` attached to each release.
 
 ---
 
 ## System Requirements
-- **End Users (Pre-built Releases):** Windows 10/11 (64-bit). Zero Java and zero Node.js required.
-- **Building from Source:** Windows 10/11 (64-bit), **Node.js `24`** (`.nvmrc`), and **Git**. No Java / JDK required.
+- **End Users (Pre-built Releases):** Windows 10/11 (64-bit) with WebView2 Runtime (built into Windows 11). Zero Node.js, Electron, or Java required.
+- **Building from Source:** Windows 10/11 (64-bit), **Rust stable**, **Node.js `24`** (`.nvmrc`), and **Git**.
 
 ---
 
-## Build from Source (One-Command Setup)
+## Build from Source
 ```bash
 git clone https://github.com/jikuxtoku/Spotibai.git
 cd Spotibai
 npm install
-npm run setup   # downloads pinned yt-dlp.exe (SHA-256 verified) & creates local .env
-npm run dev     # starts Vite renderer & Electron desktop app with in-process audio engine
+npm run dev     # starts Vite renderer & Tauri v2 native Rust desktop app
 npm run dist    # builds NSIS installer + Portable .exe + SHA256SUMS.txt in dist/
 ```
 
 Additional developer commands:
 ```bash
-npm run setup -- --check  # verifies Node.js, .env, and yt-dlp.exe SHA-256 integrity
-npm run typecheck         # full TypeScript verification across all workspaces
-npm test                  # unit & integration test suite
-npm run bench             # startup, search, stream, seek, memory & CPU benchmarks
-npm run stress            # 1,000-cycle Electron memory-leak stress test
+npm run typecheck    # builds shared package & runs TypeScript checks
+npm test             # runs UI unit tests + cargo test --workspace
+npm run perf-bench   # Tauri v2 + Rust startup, IPC, CPU, GPU & RAM benchmarks
+npm run stress       # 1,000-cycle WebView2 + Rust memory/handle leak stress test
 ```
 
 ---
 
 ## Technical Documentation
-
-### EQ Preset Sources
-Spotibai ships **16 audiophile 15-band EQ presets** (25 Hz – 16 kHz) organized into 3 collapsible groups (*Reference & Studio*, *Tonal & Mood*, *Genres & Speech*), defined in `packages/shared/src/constants.ts`:
-- **Reference & Studio:** Flat / Reference (0 dB baseline), Harman Target (2018 over-ear preference curve), Studio Monitor (nearfield midrange neutrality), Warm / Analog (gentle low-mid shelf & 12–16 kHz tape roll-off).
-- **Tonal & Mood:** V-Shape, Vocal Clarity (2–4 kHz presence lift), Bass Boost (clean sub-bass 25–100 Hz shelf), Treble Detail (6.3–16 kHz air), Late Night (ISO 226 Fletcher-Munson low-volume loudness compensation).
-- **Genres & Speech:** Acoustic, Classical, Jazz, Electronic, Rock, Hip-Hop, Podcast / Spoken Word.
-
-### Play-Counting Rule (`ListeningTracker`)
-- **Time Listened** accumulates strictly while the player state machine is in `playing` state, excluding time spent paused, buffering, or skipped over by seeking.
-- **Total Plays** increments **at most once per playthrough** only after real accumulated listening time reaches **>= 50%** of the track's duration (or `>= 30s` for streams).
-
-### Artist Popularity Ranking Formula
-Spotibai combines YouTube Music play/view counts (parsed via InnerTube metadata) with the user's local play count:
-- `popularityScore = log10(viewCount + 1) * 18 + userPlays * 12` (when play/view count is available)
-- Sort options whose underlying metric is unavailable for an artist are automatically hidden rather than faked.
-
----
-
-## Troubleshooting
-- **Playback fallback or outdated extractor (`yt-dlp.exe`):** Spotibai uses `youtubei.js` as its primary resolver and automatically falls back to the bundled `yt-dlp.exe` if an upstream stream returns HTTP 403/410. You can check for and apply SHA-256 verified updates anytime under **Settings → Integrations → Sources → Check / Update Audio Engine** (stored in `%APPDATA%\Spotibai\bin\` or `<portable>\data\bin\`).
-- **Spotify keyword search vs. URL paste:** Pasting any `open.spotify.com` track, album, playlist, or artist URL works out of the box with zero configuration. To enable full Spotify keyword search and exact ISRC matching, add optional Spotify Client Credentials under **Settings → Integrations → Sources** (stored locally only).
-- **Local audio proxy port conflict:** If loopback port `4789` is already in use, Spotibai automatically binds an available `127.0.0.1` ephemeral port and routes the renderer to it transparently.
-- **Audio device unplugged / switched:** Spotibai monitors `devicechange` and `AudioContext` state changes and falls back automatically to the Windows default output device without stalling playback.
-- **Windows SmartScreen ("Windows protected your PC"):** Unsigned open-source builds trigger SmartScreen until signed with an EV/OV code-signing certificate. Click **More info → Run anyway**, or verify the file hash against `SHA256SUMS.txt`. To sign builds in CI, provide `CSC_LINK` and `CSC_KEY_PASSWORD` secrets.
+- **Benchmarks & Optimization Report:** [`docs/rust-optimization-report.md`](docs/rust-optimization-report.md)
+- **EQ Presets:** 16 audiophile 15-band EQ presets (`25 Hz – 16 kHz`) across *Reference & Studio*, *Tonal & Mood*, and *Genres & Speech*.
+- **Play-Counting Rule:** `Time Listened` accumulates strictly while `playing` (excluding paused, buffering, and seek-skipped spans); `Total Plays` increments once per playthrough after `>= 50%` real listening time (or `>= 30s` for streams).
 
 ---
 
 ## Project Structure
 ```text
-├── apps/
-│   ├── kaijin/        # Multi-source audio engine, SQLite migrations & loopback Range proxy
-│   └── re-zero/       # Electron shell (in-process engine host) & React/Web Audio desktop UI
-├── packages/
-│   └── shared/        # Shared Zod schemas, canonical track IDs, EQ presets & sanitizers
-├── infra/bin/         # Git-ignored pinned yt-dlp.exe (downloaded & SHA-256 verified by setup)
-├── scripts/           # setup.ts, dev.ts, prepare-dist.ts, dist.ts, bench.ts, stress-test.ts, secret-scan.ts
-├── tests/memlab/      # MemLab memory-leak detection scenarios
-└── .github/workflows/ # Tag-based Windows release workflow (release.yml)
+├── crates/
+│   ├── spotibai-core/          # Shared serde types, state machine, DSP math, EQ presets, palette extractor
+│   ├── spotibai-db/            # rusqlite bundled DB (15 tables, reversible migrations 001–003)
+│   ├── spotibai-sources/       # InnerTube, SoundCloud v2/HLS, Spotify mirror, yt-dlp, cache, lyrics, LAN remote
+│   ├── spotibai-audio/         # Native 48 kHz dual-deck WASAPI audio & SIMD DSP engine
+│   └── spotibai-platform-win/  # Win32 DWM, SMTC, PowerController, Tray, Hotkeys, Portable paths, Job Objects
+├── src-tauri/                  # Tauri v2 app shell, 3 windows (Splash, Main, Mini), spotibai:// protocol
+├── apps/re-zero/               # Preserved React 19 + Tailwind CSS v4 + Framer Motion UI
+├── packages/shared/            # Shared TypeScript schemas, constants & types
+├── scripts/                    # dist.ts, run-tests.ts, perf-bench-tauri.ts, stress-test-tauri.ts, build-pgo.ps1
+└── .github/workflows/          # Tag-based Windows release workflow (release.yml)
 ```
 
 ---

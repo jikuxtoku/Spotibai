@@ -93,7 +93,8 @@ fn main() {
         prev_hook(info);
     }));
     info!(
-        "Spotibai v2.1.0 (Rust/Tauri v2) booting | portable={} | workers={} | data={}",
+        "Spotibai v{} (Rust/Tauri v2) booting | portable={} | workers={} | data={}",
+        env!("CARGO_PKG_VERSION"),
         paths.is_portable,
         worker_threads,
         paths.data_dir.display()
@@ -108,11 +109,14 @@ fn main() {
     let prefs = PrefsStore::load(paths.clone(), profile_repo);
     let initial_prefs = prefs.get_merged();
 
+    let resources_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(std::path::PathBuf::from));
     let sources = SourceService::new(
         db.clone(),
         paths.data_dir.clone(),
         paths.default_music_dir.clone(),
-        None,
+        resources_dir,
         initial_prefs.max_cache_size_gb,
     );
     sources.set_runtime_handle(runtime_handle.clone());

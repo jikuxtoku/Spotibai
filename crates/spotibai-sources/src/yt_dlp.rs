@@ -449,7 +449,7 @@ impl YtDlpManager {
             .http
             .get("https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest")
             .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "Spotibai/2.1.0")
+            .header("User-Agent", concat!("Spotibai/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(10))
             .send()
             .await;
@@ -497,7 +497,7 @@ impl YtDlpManager {
             .http
             .get("https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest")
             .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "Spotibai/2.1.0")
+            .header("User-Agent", concat!("Spotibai/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(15))
             .send()
             .await?

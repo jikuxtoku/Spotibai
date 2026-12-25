@@ -23,12 +23,37 @@ pub struct AppPaths {
     pub default_music_dir: PathBuf,
 }
 
+pub fn resolve_portable_root(
+    env_portable: Option<PathBuf>,
+    exe_path: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(root) = env_portable.filter(|p| !p.as_os_str().is_empty()) {
+        return Some(root);
+    }
+    let exe = exe_path?;
+    let exe_dir = exe.parent()?;
+    let file_name_matches = exe
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| s.to_ascii_lowercase().contains("portable"))
+        .unwrap_or(false);
+    if file_name_matches
+        || exe_dir.join("portable.txt").is_file()
+        || exe_dir.join(".portable").is_file()
+    {
+        return Some(exe_dir.to_path_buf());
+    }
+    None
+}
+
 impl AppPaths {
     pub fn resolve(default_appdata_dir: PathBuf, default_music_dir: PathBuf) -> Self {
-        let portable_root = std::env::var_os("PORTABLE_EXECUTABLE_DIR")
+        let env_portable = std::env::var_os("PORTABLE_EXECUTABLE_DIR")
             .or_else(|| std::env::var_os("SPOTIBAI_PORTABLE_DIR"))
             .map(PathBuf::from)
             .filter(|p| !p.as_os_str().is_empty());
+        let exe_path = std::env::current_exe().ok();
+        let portable_root = resolve_portable_root(env_portable, exe_path.as_deref());
 
         let (is_portable, data_dir) = match portable_root {
             Some(root) => (true, root.join("data")),
@@ -96,5 +121,57 @@ impl AppPaths {
             return None;
         }
         Some(base.join(child_name))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn make_temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("spotibai-paths-{label}-{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn env_var_overrides_exe_name_and_path() {
+        let env_dir = PathBuf::from(r"C:\override-portable");
+        let exe = PathBuf::from(r"C:\Program Files\Spotibai\Spotibai.exe");
+        assert_eq!(
+            resolve_portable_root(Some(env_dir.clone()), Some(&exe)),
+            Some(env_dir)
+        );
+    }
+
+    #[test]
+    fn portable_exe_filename_auto_detects_portable_mode() {
+        let exe = PathBuf::from(r"D:\USB\Spotibai-Portable-2.2.0.exe");
+        assert_eq!(
+            resolve_portable_root(None, Some(&exe)),
+            Some(PathBuf::from(r"D:\USB"))
+        );
+    }
+
+    #[test]
+    fn portable_marker_file_auto_detects_portable_mode() {
+        let dir = make_temp_dir("marker");
+        let exe = dir.join("Spotibai.exe");
+        fs::write(dir.join("portable.txt"), "").unwrap();
+        assert_eq!(resolve_portable_root(None, Some(&exe)), Some(dir.clone()));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn normal_exe_without_marker_uses_installed_mode() {
+        let dir = make_temp_dir("installed");
+        let exe = dir.join("Spotibai.exe");
+        assert_eq!(resolve_portable_root(None, Some(&exe)), None);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

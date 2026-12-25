@@ -140,7 +140,7 @@ impl LyricsService {
         let resp = self
             .http
             .get(url)
-            .header("User-Agent", "Spotibai/2.1.0 (Native-Rust)")
+            .header("User-Agent", concat!("Spotibai/", env!("CARGO_PKG_VERSION"), " (Native-Rust)"))
             .timeout(Duration::from_secs(6))
             .send()
             .await
@@ -166,7 +166,7 @@ impl LyricsService {
         let resp = self
             .http
             .get(url)
-            .header("User-Agent", "Spotibai/2.1.0 (Native-Rust)")
+            .header("User-Agent", concat!("Spotibai/", env!("CARGO_PKG_VERSION"), " (Native-Rust)"))
             .timeout(Duration::from_secs(6))
             .send()
             .await

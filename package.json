@@ -1,6 +1,6 @@
 {
   "name": "kaijin-re-zero",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "private": true,
   "type": "module",
   "description": "Spotibai — Standalone Windows desktop music player (Tauri v2 + 100% Native Rust)",
@@ -17,9 +17,9 @@
     "build:renderer": "npm --workspace=@kaijin-re-zero/re-zero run build:renderer",
     "build:rust": "cargo build -p spotibai --release --features custom-protocol",
     "build": "npm run build:shared && npm run build:renderer && npm run build:rust",
-    "dist": "npx tauri build",
+    "dist": "npx tsx scripts/dist.ts",
     "typecheck": "npm run build:shared && npm --workspace=@kaijin-re-zero/re-zero run typecheck",
-    "test": "npx tsx --test apps/re-zero/tests/*.test.ts && cargo test --workspace",
+    "test": "npx tsx scripts/run-tests.ts && cargo test --workspace",
     "perf-bench": "tsx scripts/perf-bench-tauri.ts",
     "stress": "tsx scripts/stress-test-tauri.ts"
   },

@@ -29,64 +29,94 @@ function sha256File(filePath: string): string {
   return hash.digest('hex');
 }
 
+function findNsisInstaller(version: string): string | null {
+  const nsisDirs = [
+    path.join(REPO_ROOT, 'target', 'release', 'bundle', 'nsis'),
+    path.join(REPO_ROOT, 'src-tauri', 'target', 'release', 'bundle', 'nsis'),
+  ];
+  for (const dir of nsisDirs) {
+    const exact = path.join(dir, `Spotibai_${version}_x64-setup.exe`);
+    if (fs.existsSync(exact)) return exact;
+  }
+  for (const dir of nsisDirs) {
+    if (!fs.existsSync(dir)) continue;
+    const match = fs
+      .readdirSync(dir)
+      .filter((name) => name.toLowerCase().endsWith('-setup.exe'))
+      .sort()[0];
+    if (match) return path.join(dir, match);
+  }
+  return null;
+}
+
+function findReleaseExecutable(): string | null {
+  const candidates = [
+    path.join(REPO_ROOT, 'target', 'release', 'spotibai.exe'),
+    path.join(REPO_ROOT, 'src-tauri', 'target', 'release', 'spotibai.exe'),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
 function main(): void {
   const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
   const npxBin = process.platform === 'win32' ? 'npx.cmd' : 'npx';
+  const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')) as {
+    version: string;
+  };
+  const version = pkg.version;
 
-  console.log('\n=== Spotibai Windows Release Build (NSIS Installer + Portable) ===\n');
+  console.log(`\n=== Spotibai v${version} Windows Release Build (Tauri v2 NSIS + Portable) ===\n`);
 
-  // 1. Build all workspaces (shared, kaijin, re-zero renderer + in-process electron main)
-  runCmd(npmBin, ['run', 'build']);
+  // 1. Build shared types and React renderer
+  runCmd(npmBin, ['run', 'build:shared']);
+  runCmd(npmBin, ['run', 'build:renderer']);
 
-  // 2. Verify pinned yt-dlp.exe SHA-256 & stage minimal better-sqlite3 N-API vendor runtime
-  runCmd(npxBin, ['tsx', 'scripts/prepare-dist.ts']);
+  // 2. Build Tauri v2 + native Rust release binary and NSIS installer
+  runCmd(npxBin, [
+    'tauri',
+    'build',
+    '--config',
+    'src-tauri/tauri.conf.json',
+    '--bundles',
+    'nsis',
+  ]);
 
-  // 3. Configure optional code signing from environment variables (never committed)
-  const buildEnv: NodeJS.ProcessEnv = { ...process.env };
-  const hasCert = Boolean(
-    (buildEnv.CSC_LINK || buildEnv.WIN_CSC_LINK) &&
-      (buildEnv.CSC_KEY_PASSWORD || buildEnv.WIN_CSC_KEY_PASSWORD),
-  );
-  if (hasCert) {
-    console.log('[dist] Code signing certificate detected via environment variables.');
-  } else {
-    // Skip signing cleanly when no certificate is provided
-    buildEnv.CSC_IDENTITY_AUTO_DISCOVERY = 'false';
-    console.log(
-      '[dist] No code signing certificate provided — building unsigned signing-ready artifacts.',
-    );
+  // 3. Stage clean dist/ output
+  fs.rmSync(DIST_OUT_DIR, { recursive: true, force: true });
+  fs.mkdirSync(DIST_OUT_DIR, { recursive: true });
+
+  const nsisSrc = findNsisInstaller(version);
+  if (!nsisSrc) {
+    throw new Error(`NSIS installer (*-setup.exe) not found under target/release/bundle/nsis.`);
+  }
+  const exeSrc = findReleaseExecutable();
+  if (!exeSrc) {
+    throw new Error(`Release executable spotibai.exe not found under target/release.`);
   }
 
-  // 4. Package Windows NSIS installer + Portable .exe via electron-builder
-  runCmd(
-    npmBin,
-    ['--workspace=@kaijin-re-zero/re-zero', 'run', 'dist:win', '--', '-c.electronVersion=45.6.1'],
-    REPO_ROOT,
-    buildEnv,
-  );
+  const nsisOutName = `Spotibai-${version}-x64.exe`;
+  const portableOutName = `Spotibai-Portable-${version}.exe`;
+  fs.copyFileSync(nsisSrc, path.join(DIST_OUT_DIR, nsisOutName));
+  fs.copyFileSync(exeSrc, path.join(DIST_OUT_DIR, portableOutName));
 
-  // 5. Generate SHA256SUMS.txt for all produced .exe artifacts
-  if (fs.existsSync(DIST_OUT_DIR)) {
-    const exes = fs
-      .readdirSync(DIST_OUT_DIR)
-      .filter((name) => name.startsWith('Spotibai-') && name.toLowerCase().endsWith('.exe'))
-      .sort();
+  // 4. Write SHA256SUMS.txt in sorted filename order
+  const exes = [nsisOutName, portableOutName].sort();
+  const lines = exes.map((name) => {
+    const full = path.join(DIST_OUT_DIR, name);
+    return `${sha256File(full)}  ${name}`;
+  });
+  const sumsPath = path.join(DIST_OUT_DIR, 'SHA256SUMS.txt');
+  fs.writeFileSync(sumsPath, `${lines.join('\n')}\n`, 'utf8');
 
-    if (exes.length > 0) {
-      const lines = exes.map((name) => {
-        const full = path.join(DIST_OUT_DIR, name);
-        return `${sha256File(full)}  ${name}`;
-      });
-      const sumsPath = path.join(DIST_OUT_DIR, 'SHA256SUMS.txt');
-      fs.writeFileSync(sumsPath, `${lines.join('\n')}\n`, 'utf8');
-      console.log(`\n[dist] Wrote ${sumsPath}:`);
-      for (const name of exes) {
-        const full = path.join(DIST_OUT_DIR, name);
-        const sizeMb = (fs.statSync(full).size / (1024 * 1024)).toFixed(2);
-        const sumLine = lines.find((line) => line.endsWith(`  ${name}`)) ?? name;
-        console.log(`  ${sumLine} (${sizeMb} MB)`);
-      }
-    }
+  console.log(`\n[dist] Wrote ${sumsPath}:`);
+  for (const name of exes) {
+    const full = path.join(DIST_OUT_DIR, name);
+    const sizeMb = (fs.statSync(full).size / (1024 * 1024)).toFixed(2);
+    const sumLine = lines.find((line) => line.endsWith(`  ${name}`)) ?? name;
+    console.log(`  ${sumLine} (${sizeMb} MB)`);
   }
 
   console.log('\n[dist] Windows release build complete.\n');
