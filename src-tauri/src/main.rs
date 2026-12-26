@@ -184,6 +184,8 @@ fn main() {
         focus_epoch: Arc::new(AtomicU64::new(0)),
         splash_shown_at: Arc::new(Mutex::new(None)),
         mini_ready_shown: Arc::new(AtomicBool::new(false)),
+        remote_art_inflight: Arc::new(Mutex::new(std::collections::HashMap::new())),
+        remote_art_writes: Arc::new(AtomicU64::new(0)),
     };
 
     let state_for_protocol = state.clone();
@@ -202,8 +204,8 @@ fn main() {
             let st = state_for_protocol.clone();
             let uri = req.uri().clone();
             let rt_handle = st.runtime_handle.clone();
-            rt_handle.spawn_blocking(move || {
-                let resp = crate::protocol::handle_protocol_request(&st, &uri);
+            rt_handle.spawn(async move {
+                let resp = crate::protocol::handle_protocol_request_async(st, uri).await;
                 responder.respond(resp);
             });
         })
@@ -349,6 +351,7 @@ fn main() {
             commands::audio::smtc_sync,
             commands::audio::smtc_clear,
             commands::audio::image_extract_palette,
+            commands::audio::image_extract_pastel_theme,
             // Misc
             commands::misc::hotkeys_register,
             commands::misc::pick_music_folder,

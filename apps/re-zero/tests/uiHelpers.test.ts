@@ -77,7 +77,6 @@ test('getArtworkCandidates expands i.ytimg.com thumbnails into ordered quality c
     BRIDGE_TOKEN,
   );
   assert.deepEqual(candidates, [
-    { url: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg', cropLetterbox: false },
     { url: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/sddefault.jpg', cropLetterbox: true },
     { url: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg', cropLetterbox: true },
   ]);
@@ -133,13 +132,13 @@ test('isYoutubePlaceholderImage detects 120x90 and smaller placeholder images', 
 test('getArtworkCandidates preserves signed original YouTube URL and cascades via fallbackVideoId', () => {
   const signedUrl = 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg?sqp=-oaymwEc';
   const withSigned = getArtworkCandidates(signedUrl, BRIDGE_URL, BRIDGE_TOKEN);
-  assert.equal(withSigned.length, 4);
-  assert.equal(withSigned[0].url, 'https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg');
-  assert.equal(withSigned[3].url, signedUrl);
+  assert.equal(withSigned.length, 3);
+  assert.equal(withSigned[0].url, 'https://i.ytimg.com/vi/dQw4w9WgXcQ/sddefault.jpg');
+  assert.equal(withSigned[2].url, signedUrl);
 
   const fromFallbackId = getArtworkCandidates(null, BRIDGE_URL, BRIDGE_TOKEN, 'dQw4w9WgXcQ');
-  assert.equal(fromFallbackId.length, 3);
-  assert.equal(fromFallbackId[0].url, 'https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg');
+  assert.equal(fromFallbackId.length, 2);
+  assert.equal(fromFallbackId[0].url, 'https://i.ytimg.com/vi/dQw4w9WgXcQ/sddefault.jpg');
 
   const googleWithFallback = getArtworkCandidates(
     'https://lh3.googleusercontent.com/abc123=w544-h544-l90-rj',
@@ -147,9 +146,9 @@ test('getArtworkCandidates preserves signed original YouTube URL and cascades vi
     BRIDGE_TOKEN,
     'dQw4w9WgXcQ',
   );
-  assert.equal(googleWithFallback.length, 4);
+  assert.equal(googleWithFallback.length, 3);
   assert.equal(googleWithFallback[0].url, 'https://lh3.googleusercontent.com/abc123=w544-h544-l90-rj');
-  assert.equal(googleWithFallback[1].url, 'https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg');
+  assert.equal(googleWithFallback[1].url, 'https://i.ytimg.com/vi/dQw4w9WgXcQ/sddefault.jpg');
 });
 
 test('buildPlayerWashBackground produces valid layered CSS without nested linear-gradient()', () => {

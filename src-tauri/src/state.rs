@@ -1,9 +1,11 @@
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 use parking_lot::{Mutex, RwLock};
 use serde::Serialize;
 use tauri::ipc::Channel;
+use tokio::sync::Notify;
 use tauri::{AppHandle, Emitter, Manager};
 use spotibai_audio::PlaybackCoordinator;
 use spotibai_core::{
@@ -51,6 +53,8 @@ pub struct AppState {
     pub focus_epoch: Arc<AtomicU64>,
     pub splash_shown_at: Arc<Mutex<Option<Instant>>>,
     pub mini_ready_shown: Arc<AtomicBool>,
+    pub remote_art_inflight: Arc<Mutex<HashMap<String, Arc<Notify>>>>,
+    pub remote_art_writes: Arc<AtomicU64>,
 }
 
 impl AppState {

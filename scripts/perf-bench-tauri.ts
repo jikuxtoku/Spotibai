@@ -369,7 +369,17 @@ async function inspectCdpDomAndLayers(page: Page): Promise<Record<string, unknow
         resolve(ev.layers ?? []);
       });
     });
-    await page.evaluate(() => document.body.getBoundingClientRect());
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          const prev = document.documentElement.style.opacity;
+          document.documentElement.style.opacity = '0.999';
+          requestAnimationFrame(() => {
+            document.documentElement.style.opacity = prev;
+            requestAnimationFrame(() => resolve());
+          });
+        }),
+    );
     const layers = await layerPromise;
     layerCount = layers.length;
     for (const l of layers.slice(0, 60)) {
@@ -610,7 +620,7 @@ async function runRealWorldScenarios(
       plBtn?.click();
     });
     await mainPage.waitForTimeout(800);
-    // Load 80+ remote thumbnails cleanly using the same image dimensions ArtworkImage chooses
+    // Load 80+ remote thumbnails using the exact same sizing rules as ArtworkImage
     const galleryLoaded = await mainPage.evaluate(async (urls: string[]) => {
       let host = document.getElementById('__bench-art-grid');
       if (!host) {
@@ -620,15 +630,35 @@ async function runRealWorldScenarios(
         document.body.appendChild(host);
       }
       host.innerHTML = '';
+      // Detect whether this build exposes spotibai://remote-art
+      let useProxy = false;
+      if (urls[0]) {
+        try {
+          const r = await fetch(`http://spotibai.localhost/remote-art?url=${encodeURIComponent(urls[0])}&size=160`);
+          useProxy = r.ok;
+        } catch {
+          useProxy = false;
+        }
+      }
       const promises: Promise<void>[] = [];
-      for (const u of urls.slice(0, 82)) {
+      for (const raw of urls.slice(0, 82)) {
+        let u = raw;
+        if (useProxy) {
+          if (/lh3\.googleusercontent\.com|yt3\.ggpht\.com/i.test(raw)) {
+            u = raw.replace(/=(?:w\d+-h\d+|s\d+)[^/?#]*$/i, '=w120-h120-l90-rj');
+          } else {
+            const yt = raw.match(/\/(?:vi|vi_webp)\/([A-Za-z0-9_-]{11})(?:\/|$)/);
+            const src = yt ? `https://i.ytimg.com/vi/${yt[1]}/mqdefault.jpg` : raw;
+            u = `http://spotibai.localhost/remote-art?url=${encodeURIComponent(src)}&size=160`;
+          }
+        }
         const img = document.createElement('img');
         img.width = 180;
         img.height = 180;
         img.style.cssText = 'width:56px;height:56px;object-fit:cover;';
         img.decoding = 'async';
         const p = new Promise<void>((res) => {
-          const timer = setTimeout(res, 2500);
+          const timer = setTimeout(res, 3500);
           img.onload = () => { clearTimeout(timer); res(); };
           img.onerror = () => { clearTimeout(timer); res(); };
         });
@@ -637,6 +667,24 @@ async function runRealWorldScenarios(
         promises.push(p);
       }
       await Promise.all(promises);
+
+      // Exercise native pastel theme extraction across 10 covers when available
+      const api = window.reZero;
+      if (api?.extractPastelTheme) {
+        for (const raw of urls.slice(0, 10)) {
+          let u = raw;
+          if (useProxy) {
+            if (/lh3\.googleusercontent\.com|yt3\.ggpht\.com/i.test(raw)) {
+              u = raw.replace(/=(?:w\d+-h\d+|s\d+)[^/?#]*$/i, '=w120-h120-l90-rj');
+            } else {
+              const yt = raw.match(/\/(?:vi|vi_webp)\/([A-Za-z0-9_-]{11})(?:\/|$)/);
+              const src = yt ? `https://i.ytimg.com/vi/${yt[1]}/mqdefault.jpg` : raw;
+              u = `http://spotibai.localhost/remote-art?url=${encodeURIComponent(src)}&size=160`;
+            }
+          }
+          await api.extractPastelTheme(u).catch(() => null);
+        }
+      }
       return host.querySelectorAll('img').length;
     }, (seedRes.sampleUrls as string[]).slice(0, 82));
 
@@ -668,11 +716,11 @@ async function runRealWorldScenarios(
     const s4CpuPct = Math.max(0, round(((s4Tree.totalCpuSec - minCpu0.totalCpuSec) / (minElapsed * cores)) * 100, 2));
     printScenarioLine(`S4 Minimized (${minimizeSec}s)`, s4Tree);
 
-    // Check backend log for TrySuspend status if written
+    // Check backend log for MemoryTier / Occlusion / TrySuspend status if written
     const logPath = path.join(tempDir, 'data', 'spotibai-backend.log');
     let trySuspendLog: string[] = [];
     if (fs.existsSync(logPath)) {
-      trySuspendLog = fs.readFileSync(logPath, 'utf8').split(/\r?\n/).filter((l) => /TrySuspend|suspend|occlu/i.test(l)).slice(-10);
+      trySuspendLog = fs.readFileSync(logPath, 'utf8').split(/\r?\n/).filter((l) => /MemoryTier|Occlu|TrySuspend|suspend/i.test(l)).slice(-20);
     }
 
     const report = {

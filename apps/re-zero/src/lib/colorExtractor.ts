@@ -308,6 +308,15 @@ export async function extractPastelTheme(imageUrl: string | null): Promise<Paste
   }
 
   try {
+    // Fast zero-base64 native Rust path in Tauri runtime (~300 B JSON vs multi-MB base64 IPC)
+    if (window.reZero?.extractPastelTheme) {
+      const nativeTheme = await window.reZero.extractPastelTheme(imageUrl);
+      if (nativeTheme && Array.isArray(nativeTheme.lightOrbs) && Array.isArray(nativeTheme.darkOrbs)) {
+        setCachedTheme(imageUrl, nativeTheme);
+        return nativeTheme;
+      }
+    }
+
     let img: HTMLImageElement | null = null;
 
     if (window.reZero?.fetchImageDataUrl && /^https?:\/\//i.test(imageUrl)) {

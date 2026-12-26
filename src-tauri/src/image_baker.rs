@@ -2,7 +2,10 @@ use std::io::Cursor;
 use fast_image_resize::{images::Image as FirImage, FilterType as FirFilter, PixelType, ResizeAlg, ResizeOptions, Resizer};
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use sha1::{Digest, Sha1};
-use spotibai_core::{build_theme_from_palette, extract_palette_from_rgba, ExtractedPalette, Mulberry32, TexturePreset};
+use spotibai_core::{
+    build_theme_from_palette, extract_palette_from_rgba, extract_pastel_theme_from_rgba,
+    ExtractedPalette, Mulberry32, PastelAccentTheme, TexturePreset,
+};
 
 fn simd_resize_rgba(src: &DynamicImage, dst_w: u32, dst_h: u32, filter: FirFilter) -> DynamicImage {
     let w = dst_w.max(1);
@@ -105,6 +108,12 @@ pub fn extract_palette_from_bytes(raw: &[u8], prefer_dark: Option<bool>) -> Resu
     let small = simd_resize_rgba(&img, 64, 64, FirFilter::Bilinear).to_rgba8();
     let raw_pal = extract_palette_from_rgba(small.as_raw(), 64, 64);
     Ok(build_theme_from_palette(raw_pal, prefer_dark))
+}
+
+pub fn extract_pastel_theme_from_bytes(raw: &[u8]) -> Result<PastelAccentTheme, String> {
+    let img = image::load_from_memory(raw).map_err(|e| e.to_string())?;
+    let small = simd_resize_rgba(&img, 36, 36, FirFilter::Bilinear).to_rgba8();
+    Ok(extract_pastel_theme_from_rgba(small.as_raw(), 36, 36))
 }
 
 /// Resizes artwork to display bucket (`96`, `360`, or `544` px) encoded as WebP via SIMD `fast_image_resize`.

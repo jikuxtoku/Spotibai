@@ -669,7 +669,10 @@ export const HomeView: React.FC = () => {
 
         {/* Helpful quick-start cards on totally empty fresh setup */}
         {isEmptyEverything && status === 'connected' && (
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+          <div
+            className="grid grid-cols-1 md:grid-cols-3 gap-3.5"
+            style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 220px' }}
+          >
             <button
               type="button"
               onClick={() => pushRoute({ view: 'search' })}

@@ -454,7 +454,10 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistName }) => {
               <h2 className="mb-3.5 text-[18px] font-bold tracking-tight text-[var(--rz-ink)]">
                 Albums & Releases
               </h2>
-              <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+              <div
+                className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5"
+                style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 220px' }}
+              >
                 {profile.releases.map((rel) => (
                   <button
                     key={rel.id}

@@ -439,6 +439,37 @@ impl MediaCacheService {
         }
     }
 
+    /// Evicts oldest disk-cached artwork files when `artwork_dir` exceeds `max_bytes`.
+    pub fn prune_artwork_dir(&self, max_bytes: u64) {
+        let Ok(rd) = fs::read_dir(&self.artwork_dir) else { return };
+        let mut files: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
+        let mut total = 0u64;
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            if let Ok(meta) = entry.metadata() {
+                let len = meta.len();
+                let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
+                total += len;
+                files.push((p, len, mtime));
+            }
+        }
+        if total <= max_bytes {
+            return;
+        }
+        files.sort_by_key(|f| f.2);
+        for (p, len, _) in files {
+            if total <= max_bytes {
+                break;
+            }
+            if fs::remove_file(&p).is_ok() {
+                total = total.saturating_sub(len);
+            }
+        }
+    }
+
     pub fn clear_all(&self) {
         {
             let mut g = self.hot.lock();

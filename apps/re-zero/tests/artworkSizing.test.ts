@@ -14,10 +14,10 @@ describe('artworkSizing', () => {
     assert.equal(thumb[1]?.url, src);
 
     const card = getArtworkCandidates(src, BRIDGE_URL, BRIDGE_TOKEN, null, 'card');
-    assert.equal(card[0]?.url, 'https://lh3.googleusercontent.com/abc123=w360-h360-l90-rj');
+    assert.equal(card[0]?.url, 'https://lh3.googleusercontent.com/abc123=w280-h280-l90-rj');
 
     const hero = getArtworkCandidates(src, BRIDGE_URL, BRIDGE_TOKEN, null, 'hero');
-    assert.equal(hero[0]?.url, 'https://lh3.googleusercontent.com/abc123=w640-h640-l90-rj');
+    assert.equal(hero[0]?.url, 'https://lh3.googleusercontent.com/abc123=w544-h544-l90-rj');
   });
 
   it('rewrites yt3.ggpht.com =s800 suffixes for thumb avatars', () => {
@@ -35,7 +35,11 @@ describe('artworkSizing', () => {
     assert.equal(thumb[1]?.url, 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg');
     assert.equal(thumb[1]?.cropLetterbox, true);
 
+    const card = getArtworkCandidates(yt, BRIDGE_URL, BRIDGE_TOKEN, null, 'card');
+    assert.equal(card[0]?.url, 'https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg');
+    assert.equal(card.some((c) => c.url.includes('maxresdefault')), false);
+
     const hero = getArtworkCandidates(yt, BRIDGE_URL, BRIDGE_TOKEN, null, 'hero');
-    assert.equal(hero[0]?.url, 'https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg');
+    assert.equal(hero[0]?.url, 'https://i.ytimg.com/vi/dQw4w9WgXcQ/sddefault.jpg');
   });
 });

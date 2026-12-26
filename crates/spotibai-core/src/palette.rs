@@ -260,3 +260,227 @@ pub fn build_theme_from_palette(
         is_dark,
     }
 }
+
+/// 1:1 Rust port of `apps/re-zero/src/lib/colorExtractor.ts` `PastelAccentTheme`
+/// so native extraction eliminates multi-MB base64 IPC & offscreen `<canvas>` decoding.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PastelAccentTheme {
+    pub light_wash: String,
+    pub light_edge: String,
+    pub light_glow: String,
+    pub dark_wash: String,
+    pub dark_edge: String,
+    pub dark_glow: String,
+    pub light_orbs: [String; 3],
+    pub dark_orbs: [String; 3],
+    pub hue: i32,
+}
+
+impl Default for PastelAccentTheme {
+    fn default() -> Self {
+        Self {
+            light_wash: "linear-gradient(90deg, rgba(247, 221, 210, 0.72) 0%, rgba(244, 206, 191, 0.94) 100%)".into(),
+            light_edge: "rgba(227, 168, 145, 0.95)".into(),
+            light_glow: "radial-gradient(circle at 28% 35%, rgba(247, 221, 210, 0.72), transparent 68%)".into(),
+            dark_wash: "linear-gradient(90deg, rgba(196, 126, 102, 0.24) 0%, rgba(214, 142, 116, 0.38) 100%)".into(),
+            dark_edge: "rgba(229, 164, 140, 0.62)".into(),
+            dark_glow: "radial-gradient(circle at 28% 35%, rgba(206, 132, 108, 0.28), transparent 68%)".into(),
+            light_orbs: [
+                "hsla(18, 68%, 82%, 0.58)".into(),
+                "hsla(215, 58%, 84%, 0.48)".into(),
+                "hsla(332, 52%, 85%, 0.44)".into(),
+            ],
+            dark_orbs: [
+                "hsla(18, 56%, 44%, 0.34)".into(),
+                "hsla(222, 54%, 42%, 0.30)".into(),
+                "hsla(318, 46%, 40%, 0.26)".into(),
+            ],
+            hue: 18,
+        }
+    }
+}
+
+fn rgb_to_hsl_int(rgb: Rgb) -> (i32, i32, i32) {
+    let [h, s, l] = rgb_to_hsl(rgb);
+    (
+        ((h.round() as i32) + 360) % 360,
+        (s * 100.0).round() as i32,
+        (l * 100.0).round() as i32,
+    )
+}
+
+pub fn sample_top_three_rgb(rgba: &[u8], width: usize, height: usize) -> Vec<Rgb> {
+    let total = (rgba.len() / 4).min(width.saturating_mul(height));
+    if total == 0 {
+        return Vec::new();
+    }
+    let mut buckets = [(0usize, 0.0f64, 0.0f64, 0.0f64, 0.0f64); 18];
+    for (idx, b) in buckets.iter_mut().enumerate() {
+        b.0 = idx;
+    }
+    let mut fb_w = 0.0f64;
+    let mut fb_r = 0.0f64;
+    let mut fb_g = 0.0f64;
+    let mut fb_b = 0.0f64;
+
+    for i in 0..total {
+        let base = i * 4;
+        let r = rgba[base];
+        let g = rgba[base + 1];
+        let b = rgba[base + 2];
+        let a = rgba[base + 3];
+        if a < 180 {
+            continue;
+        }
+        let (h, s, l) = rgb_to_hsl_int([r, g, b]);
+        fb_w += 1.0;
+        fb_r += r as f64;
+        fb_g += g as f64;
+        fb_b += b as f64;
+        if l < 14 || l > 90 || s < 14 {
+            continue;
+        }
+        let lum_w = 1.0 - ((l - 52).abs() as f64 / 52.0);
+        let sat_w = (s as f64 / 100.0) * 1.4;
+        let w = (lum_w * sat_w).max(0.05);
+        let bi = ((h as usize) / 20) % 18;
+        buckets[bi].1 += w;
+        buckets[bi].2 += r as f64 * w;
+        buckets[bi].3 += g as f64 * w;
+        buckets[bi].4 += b as f64 * w;
+    }
+
+    let mut sorted: Vec<_> = buckets.into_iter().filter(|b| b.1 > 0.2).collect();
+    sorted.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+
+    let mut chosen: Vec<(usize, f64, f64, f64, f64)> = Vec::with_capacity(3);
+    for cand in sorted {
+        if chosen.len() >= 3 {
+            break;
+        }
+        let too_close = chosen.iter().any(|c| {
+            let d = c.0.abs_diff(cand.0);
+            d.min(18 - d) < 2
+        });
+        if !too_close {
+            chosen.push(cand);
+        }
+    }
+
+    if !chosen.is_empty() {
+        return chosen
+            .into_iter()
+            .map(|b| [
+                (b.2 / b.1).round().clamp(0.0, 255.0) as u8,
+                (b.3 / b.1).round().clamp(0.0, 255.0) as u8,
+                (b.4 / b.1).round().clamp(0.0, 255.0) as u8,
+            ])
+            .collect();
+    }
+    if fb_w > 0.0 {
+        return vec![[
+            (fb_r / fb_w).round().clamp(0.0, 255.0) as u8,
+            (fb_g / fb_w).round().clamp(0.0, 255.0) as u8,
+            (fb_b / fb_w).round().clamp(0.0, 255.0) as u8,
+        ]];
+    }
+    Vec::new()
+}
+
+pub fn build_pastel_theme_from_palette(colors: &[Rgb]) -> PastelAccentTheme {
+    let primary = colors.first().copied().unwrap_or([220, 170, 150]);
+    let (hue1, raw_sat1, _) = rgb_to_hsl_int(primary);
+    if raw_sat1 < 8 {
+        return PastelAccentTheme {
+            light_wash: "linear-gradient(90deg, rgba(232, 230, 227, 0.72) 0%, rgba(221, 218, 214, 0.94) 100%)".into(),
+            light_edge: "rgba(180, 176, 170, 0.95)".into(),
+            light_glow: "radial-gradient(circle at 28% 35%, rgba(225, 222, 218, 0.75), transparent 68%)".into(),
+            dark_wash: "linear-gradient(90deg, rgba(160, 160, 168, 0.20) 0%, rgba(185, 185, 194, 0.34) 100%)".into(),
+            dark_edge: "rgba(210, 210, 218, 0.52)".into(),
+            dark_glow: "radial-gradient(circle at 28% 35%, rgba(165, 165, 175, 0.22), transparent 68%)".into(),
+            light_orbs: [
+                "hsla(30, 18%, 84%, 0.55)".into(),
+                "hsla(220, 16%, 84%, 0.45)".into(),
+                "hsla(15, 14%, 86%, 0.40)".into(),
+            ],
+            dark_orbs: [
+                "hsla(240, 12%, 44%, 0.28)".into(),
+                "hsla(215, 14%, 38%, 0.24)".into(),
+                "hsla(280, 10%, 40%, 0.22)".into(),
+            ],
+            hue: 28,
+        };
+    }
+
+    let (hue2, raw_sat2) = colors
+        .get(1)
+        .map(|&c| {
+            let (h, s, _) = rgb_to_hsl_int(c);
+            (h, s)
+        })
+        .unwrap_or(((hue1 + 48) % 360, (raw_sat1 - 8).max(32)));
+    let (hue3, raw_sat3) = colors
+        .get(2)
+        .map(|&c| {
+            let (h, s, _) = rgb_to_hsl_int(c);
+            (h, s)
+        })
+        .unwrap_or(((hue1 + 205) % 360, (raw_sat1 - 12).max(28)));
+
+    let ls1 = raw_sat1.clamp(42, 68);
+    let ds1 = raw_sat1.clamp(36, 62);
+    let ls2 = raw_sat2.clamp(36, 64);
+    let ds2 = raw_sat2.clamp(32, 58);
+    let ls3 = raw_sat3.clamp(34, 60);
+    let ds3 = raw_sat3.clamp(30, 54);
+
+    PastelAccentTheme {
+        light_wash: format!("linear-gradient(90deg, hsla({hue1}, {ls1}%, 90%, 0.74) 0%, hsla({hue1}, {}%, 84%, 0.94) 100%)", (ls1 + 6).min(74)),
+        light_edge: format!("hsla({hue1}, {}%, 68%, 0.95)", (ls1 + 10).min(76)),
+        light_glow: format!("radial-gradient(circle at 28% 35%, hsla({hue1}, {ls1}%, 86%, 0.74), transparent 68%)"),
+        dark_wash: format!("linear-gradient(90deg, hsla({hue1}, {ds1}%, 42%, 0.24) 0%, hsla({hue1}, {ds1}%, 50%, 0.40) 100%)"),
+        dark_edge: format!("hsla({hue1}, {}%, 64%, 0.62)", (ds1 + 12).min(72)),
+        dark_glow: format!("radial-gradient(circle at 28% 35%, hsla({hue1}, {ds1}%, 40%, 0.30), transparent 68%)"),
+        light_orbs: [
+            format!("hsla({hue1}, {ls1}%, 80%, 0.60)"),
+            format!("hsla({hue2}, {ls2}%, 82%, 0.50)"),
+            format!("hsla({hue3}, {ls3}%, 84%, 0.44)"),
+        ],
+        dark_orbs: [
+            format!("hsla({hue1}, {ds1}%, 44%, 0.36)"),
+            format!("hsla({hue2}, {ds2}%, 40%, 0.30)"),
+            format!("hsla({hue3}, {ds3}%, 38%, 0.26)"),
+        ],
+        hue: hue1,
+    }
+}
+
+pub fn extract_pastel_theme_from_rgba(rgba: &[u8], width: usize, height: usize) -> PastelAccentTheme {
+    let top = sample_top_three_rgb(rgba, width, height);
+    if top.is_empty() {
+        PastelAccentTheme::default()
+    } else {
+        build_pastel_theme_from_palette(&top)
+    }
+}
+
+#[cfg(test)]
+mod pastel_tests {
+    use super::*;
+
+    #[test]
+    fn extracts_pastel_theme_matching_js_shape() {
+        let mut rgba = Vec::with_capacity(16 * 4);
+        for _ in 0..8 {
+            rgba.extend_from_slice(&[50, 140, 230, 255]);
+        }
+        for _ in 0..8 {
+            rgba.extend_from_slice(&[230, 90, 120, 255]);
+        }
+        let t = extract_pastel_theme_from_rgba(&rgba, 4, 4);
+        assert!(t.light_wash.starts_with("linear-gradient"));
+        assert!(t.light_orbs[0].starts_with("hsla("));
+        assert!(t.dark_orbs[0].starts_with("hsla("));
+    }
+}

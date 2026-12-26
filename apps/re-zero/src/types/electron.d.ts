@@ -14,6 +14,7 @@ import type {
   YtDlpCheckUpdateResponse,
   YtDlpUpdateResponse,
 } from '@kaijin-re-zero/shared';
+import type { PastelAccentTheme } from '@/lib/colorExtractor';
 
 export type TrayAction = 'toggle' | 'next' | 'previous';
 
@@ -267,6 +268,7 @@ export interface ReZeroElectronApi {
   updateTrayState: (state: TrayStatePayload) => void;
   onTrayAction: (cb: (action: TrayAction) => void) => () => void;
   fetchImageDataUrl: (url: string) => Promise<string | null>;
+  extractPastelTheme?: (url: string) => Promise<PastelAccentTheme | null>;
   isStressMode?: boolean;
 }
 

@@ -41,7 +41,7 @@ pub const WEBVIEW2_BROWSER_ARGS: &str = concat!(
     "--disable-print-preview ",
     "--disk-cache-size=20971520 ",
     "--media-cache-size=1048576 ",
-    "--js-flags=--max-old-space-size=96 --optimize-for-size ",
+    "--js-flags=\"--max-old-space-size=96 --optimize-for-size\" ",
     "--renderer-process-limit=1"
 );
 

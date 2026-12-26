@@ -4,7 +4,7 @@ use tauri::State;
 use spotibai_core::{
     AudioFilterPreset, AudioTelemetryFrame, LoudnessMode, SpeedFxPrefs, Track, EQ_BAND_COUNT,
 };
-use crate::image_baker::extract_palette_from_bytes;
+use crate::image_baker::{extract_palette_from_bytes, extract_pastel_theme_from_bytes};
 use crate::state::AppState;
 
 #[tauri::command]
@@ -219,6 +219,60 @@ pub async fn smtc_sync(
 pub async fn smtc_clear(state: State<'_, AppState>) -> Result<(), String> {
     state.smtc.clear();
     Ok(())
+}
+
+#[tauri::command]
+pub async fn image_extract_pastel_theme(
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<spotibai_core::PastelAccentTheme, String> {
+    let bytes = if url.starts_with("http://spotibai.localhost/") {
+        let uri: tauri::http::Uri = url
+            .parse()
+            .map_err(|e: tauri::http::uri::InvalidUri| e.to_string())?;
+        let resp = crate::protocol::handle_protocol_request_async(state.inner().clone(), uri).await;
+        if resp.status().is_success() {
+            resp.into_body()
+        } else {
+            return Err("Artwork not found".into());
+        }
+    } else if url.starts_with("https://") || url.starts_with("http://") {
+        if !crate::protocol::is_safe_remote_art_url(&url) {
+            return Err("Blocked URL".into());
+        }
+        // Fast path: reuse already disk-cached WebP thumbnail if present
+        let cached = [160u32, 280, 544]
+            .into_iter()
+            .find_map(|sz| crate::protocol::cached_remote_art_path(&state, &url, sz));
+        if let Some(path) = cached {
+            tokio::fs::read(path).await.map_err(|e| e.to_string())?
+        } else {
+            let resp = state
+                .sources
+                .http
+                .get(&url)
+                .timeout(std::time::Duration::from_secs(6))
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            if resp.content_length().is_some_and(|l| l > 4 * 1024 * 1024) {
+                return Err("Image too large".into());
+            }
+            let b = resp.bytes().await.map_err(|e| e.to_string())?;
+            if b.len() > 4 * 1024 * 1024 {
+                return Err("Image too large".into());
+            }
+            b.to_vec()
+        }
+    } else {
+        return Err("Unsupported image URL".into());
+    };
+    tokio::task::spawn_blocking(move || {
+        spotibai_platform_win::set_current_thread_below_normal();
+        extract_pastel_theme_from_bytes(&bytes)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

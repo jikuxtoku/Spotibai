@@ -63,12 +63,15 @@ export const ArtworkImage: React.FC<ArtworkImageProps> = ({
   };
 
   const handleImageSettled = (img: HTMLImageElement, candidateUrl: string) => {
-    if (img.naturalWidth === 0 || isYoutubePlaceholderImage(img.naturalWidth, img.naturalHeight)) {
+    const isYtImg =
+      candidateUrl.includes('ytimg.com') || candidateUrl.includes('img.youtube.com');
+    if (
+      img.naturalWidth === 0 ||
+      (isYtImg && isYoutubePlaceholderImage(img.naturalWidth, img.naturalHeight))
+    ) {
       advanceCandidate();
       return;
     }
-    const isYtImg =
-      candidateUrl.includes('ytimg.com') || candidateUrl.includes('img.youtube.com');
     if (
       isYtImg &&
       img.naturalHeight > 0 &&

@@ -11,9 +11,25 @@ const YOUTUBE_ID_REGEX = /^[A-Za-z0-9_-]{11}$/;
 const YOUTUBE_THUMB_REGEX = /^\/(?:vi|vi_webp)\/([A-Za-z0-9_-]{11})(?:\/|$)/;
 const GOOGLE_SIZE_PX: Record<ArtworkSizeHint, number> = {
   thumb: 120,
-  card: 360,
-  hero: 640,
+  card: 280,
+  hero: 544,
 };
+
+const REMOTE_ART_BUCKET_PX: Record<ArtworkSizeHint, number> = {
+  thumb: 160,
+  card: 280,
+  hero: 544,
+};
+
+function isTauriRuntime(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+function wrapRemoteArtProxy(url: string, sizeHint?: ArtworkSizeHint): string | null {
+  if (!isTauriRuntime() || !/^https?:\/\//i.test(url)) return null;
+  const sz = REMOTE_ART_BUCKET_PX[sizeHint ?? 'card'];
+  return `http://spotibai.localhost/remote-art?url=${encodeURIComponent(url)}&size=${sz}`;
+}
 
 function isYoutubeThumbHost(host: string): boolean {
   return (
@@ -41,13 +57,21 @@ function rewriteGoogleArtworkSize(url: string, sizeHint?: ArtworkSizeHint): stri
 
 function buildYoutubeCascade(videoId: string, sizeHint?: ArtworkSizeHint): ArtworkCandidate[] {
   if (sizeHint === 'thumb') {
+    const mq = `https://i.ytimg.com/vi/${videoId}/mqdefault.jpg`;
+    const proxied = wrapRemoteArtProxy(mq, 'thumb');
+    const out: ArtworkCandidate[] = [];
+    if (proxied) out.push({ url: proxied, cropLetterbox: false });
+    out.push({ url: mq, cropLetterbox: false });
+    out.push({ url: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`, cropLetterbox: true });
+    return out;
+  }
+  if (sizeHint === 'card') {
     return [
       { url: `https://i.ytimg.com/vi/${videoId}/mqdefault.jpg`, cropLetterbox: false },
       { url: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`, cropLetterbox: true },
     ];
   }
   return [
-    { url: `https://i.ytimg.com/vi/${videoId}/maxresdefault.jpg`, cropLetterbox: false },
     { url: `https://i.ytimg.com/vi/${videoId}/sddefault.jpg`, cropLetterbox: true },
     { url: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`, cropLetterbox: true },
   ];
@@ -106,6 +130,14 @@ export function getArtworkCandidates(
     }
 
     const sizedUrl = isGoogleArtworkHost(host) ? rewriteGoogleArtworkSize(resolved, sizeHint) : resolved;
+    // Route non-Google/non-YouTube remote images (e.g. SoundCloud/Spotify CDN) through the
+    // size-capped disk-cached WebP proxy in Tauri runtime so WebView2 never decodes oversized art.
+    if (!isGoogleArtworkHost(host) && !host.endsWith('spotibai.localhost')) {
+      const proxied = wrapRemoteArtProxy(sizedUrl, sizeHint);
+      if (proxied) {
+        pushUnique(candidates, seen, { url: proxied, cropLetterbox: false });
+      }
+    }
     pushUnique(candidates, seen, { url: sizedUrl, cropLetterbox: false });
     if (sizedUrl !== resolved) {
       pushUnique(candidates, seen, { url: resolved, cropLetterbox: false });

@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import type { PastelAccentTheme } from '@/lib/colorExtractor';
 import type {
   AudioEngineStatus,
   CreateProfileRequest,
@@ -405,6 +406,8 @@ export function installTauriBridge(): void {
     },
     onTrayAction: (cb) => subscribeEvent<TrayAction>('tray:action', cb),
     fetchImageDataUrl: (url: string) => invoke<string | null>('fetch_image_data_url', { url }),
+    extractPastelTheme: (url: string) =>
+      invoke<PastelAccentTheme>('image_extract_pastel_theme', { url }).catch(() => null),
     isStressMode: stressFlag,
   };
 
