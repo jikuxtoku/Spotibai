@@ -13,8 +13,8 @@ pub const VISIONOS_UA: &str =
 pub fn build_ipv4_http_client(timeout: Duration) -> Client {
     Client::builder()
         .local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
-        .pool_max_idle_per_host(8)
-        .pool_idle_timeout(Duration::from_secs(30))
+        .pool_max_idle_per_host(4)
+        .pool_idle_timeout(Duration::from_secs(15))
         .connect_timeout(Duration::from_secs(5))
         .timeout(timeout)
         .tcp_nodelay(true)

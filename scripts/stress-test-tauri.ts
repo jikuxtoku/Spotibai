@@ -203,7 +203,8 @@ async function main(): Promise<void> {
       console.log(`\n--- MiniPlayer ${explicitMiniToggles}x Toggle Stress ---`);
       await cdp.send('HeapProfiler.collectGarbage').catch(() => undefined);
       await new Promise((r) => setTimeout(r, 500));
-      const m0 = samplePrivateWsAndHandles(hostPid);
+      let m0 = samplePrivateWsAndHandles(hostPid);
+      let m1Warm = m0;
       console.log(
         `  [mini  0] totalPrivate=${m0.totalPrivateMb.toFixed(2)} MB | host=${m0.hostPrivateMb.toFixed(2)} MB | handles=${m0.handles}`,
       );
@@ -214,7 +215,14 @@ async function main(): Promise<void> {
           await window.reZero?.windowControls?.setMiniMode?.(false).catch(() => undefined);
           await new Promise((r) => setTimeout(r, 140));
         });
-        if (m % 10 === 0 || m === explicitMiniToggles) {
+        if (m === 1) {
+          await new Promise((r) => setTimeout(r, 400));
+          await cdp.send('HeapProfiler.collectGarbage').catch(() => undefined);
+          m1Warm = samplePrivateWsAndHandles(hostPid);
+          console.log(
+            `  [mini  1] totalPrivate=${m1Warm.totalPrivateMb.toFixed(2)} MB | host=${m1Warm.hostPrivateMb.toFixed(2)} MB | handles=${m1Warm.handles}`,
+          );
+        } else if (m % 10 === 0 || m === explicitMiniToggles) {
           await cdp.send('HeapProfiler.collectGarbage').catch(() => undefined);
           const cur = samplePrivateWsAndHandles(hostPid);
           console.log(
@@ -227,17 +235,26 @@ async function main(): Promise<void> {
       const m1 = samplePrivateWsAndHandles(hostPid);
       const miniWsDelta = Math.round((m1.totalPrivateMb - m0.totalPrivateMb) * 100) / 100;
       const miniHandleDelta = m1.handles - m0.handles;
+      const steadyDeltaMb = Math.round((m1.totalPrivateMb - m1Warm.totalPrivateMb) * 100) / 100;
+      const steadyDeltaHandles = m1.handles - m1Warm.handles;
       miniReport = {
         toggles: explicitMiniToggles,
         beforeMb: m0.totalPrivateMb,
+        warmMb: m1Warm.totalPrivateMb,
         afterMb: m1.totalPrivateMb,
         deltaMb: miniWsDelta,
+        steadyDeltaMb,
         beforeHandles: m0.handles,
+        warmHandles: m1Warm.handles,
         afterHandles: m1.handles,
         deltaHandles: miniHandleDelta,
+        steadyDeltaHandles,
       };
       console.log(
-        `  MiniPlayer ${explicitMiniToggles}x Delta: ${miniWsDelta >= 0 ? '+' : ''}${miniWsDelta.toFixed(2)} MB | handles ${miniHandleDelta >= 0 ? '+' : ''}${miniHandleDelta}`,
+        `  MiniPlayer ${explicitMiniToggles}x Delta (0->${explicitMiniToggles}): ${miniWsDelta >= 0 ? '+' : ''}${miniWsDelta.toFixed(2)} MB | handles ${miniHandleDelta >= 0 ? '+' : ''}${miniHandleDelta}`,
+      );
+      console.log(
+        `  MiniPlayer Steady Delta (1->${explicitMiniToggles}): ${steadyDeltaMb >= 0 ? '+' : ''}${steadyDeltaMb.toFixed(2)} MB | handles ${steadyDeltaHandles >= 0 ? '+' : ''}${steadyDeltaHandles}`,
       );
     }
 

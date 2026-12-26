@@ -45,6 +45,7 @@ pub fn reveal_main_now(app: &AppHandle, state: &AppState) {
     restore_main_window(app, state);
     destroy_splash_window(app);
     crate::windows::schedule_post_boot_trim_pulse(app, state);
+    crate::windows::start_occlusion_memory_monitor(app, state);
 }
 
 fn show_mini_and_hide_main(app: &AppHandle, state: &AppState) {

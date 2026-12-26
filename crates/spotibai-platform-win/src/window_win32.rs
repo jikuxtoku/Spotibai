@@ -11,10 +11,14 @@ pub mod imp {
         MONITORINFO, MONITOR_DEFAULTTONEAREST, NULLREGION, RGN_DIFF,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetLayeredWindowAttributes, GetWindow, GetWindowLongW, GetWindowRect, IsIconic,
-        IsWindowVisible, IsZoomed, GWL_EXSTYLE, GW_HWNDPREV, LWA_ALPHA, WS_EX_LAYERED,
+        GetForegroundWindow, GetLayeredWindowAttributes, GetWindow, GetWindowLongW, GetWindowRect,
+        IsIconic, IsWindowVisible, IsZoomed, GWL_EXSTYLE, GW_HWNDPREV, LWA_ALPHA, WS_EX_LAYERED,
         WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
     };
+
+    pub fn is_window_foreground(hwnd: isize) -> bool {
+        unsafe { GetForegroundWindow() == HWND(hwnd as *mut _) }
+    }
     use spotibai_core::ThemeMode;
 
     struct HrgnGuard(windows::Win32::Graphics::Gdi::HRGN);
@@ -219,6 +223,7 @@ pub mod imp {
 #[cfg(not(windows))]
 pub mod imp {
     use spotibai_core::ThemeMode;
+    pub fn is_window_foreground(_hwnd: isize) -> bool { false }
     pub fn is_window_fully_occluded(_hwnd: isize) -> bool { false }
     pub fn is_window_maximized(_hwnd: isize) -> bool { false }
     pub fn apply_rounded_corners(_hwnd: isize) {}

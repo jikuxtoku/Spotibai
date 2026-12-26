@@ -291,8 +291,8 @@ if ($p -and $p.MainWindowHandle -ne [IntPtr]::Zero) {
 }
 
 function spawnCoverWindow(durationMs: number): ChildProcess {
-  const ps = `
-Add-Type -AssemblyName System.Windows.Forms
+  const scriptPath = path.join(os.tmpdir(), `spotibai-cover-${Date.now()}.ps1`);
+  const ps = `Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $f = New-Object System.Windows.Forms.Form
 $f.Text = 'BenchCover'
@@ -306,7 +306,8 @@ $t.Add_Tick({ $t.Stop(); $f.Close() })
 $f.Add_Shown({ $f.Activate(); $t.Start() })
 [void]$f.ShowDialog()
 `;
-  return spawn('powershell.exe', ['-NoProfile', '-STA', '-Command', ps], {
+  fs.writeFileSync(scriptPath, ps, 'utf8');
+  return spawn('powershell.exe', ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', scriptPath], {
     stdio: 'ignore',
     windowsHide: false,
   });

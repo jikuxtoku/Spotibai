@@ -6,7 +6,7 @@ use url::Url;
 pub const DEFAULT_STREAM_TTL_MS: i64 = 25 * 60 * 1000;
 pub const STREAM_EXPIRY_SAFETY_BUFFER_MS: i64 = 15 * 60 * 1000;
 pub const STREAM_MIN_TTL_MS: i64 = 60 * 1000;
-pub const MAX_MEM_STREAM_CACHE: usize = 200;
+pub const MAX_MEM_STREAM_CACHE: usize = 80;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

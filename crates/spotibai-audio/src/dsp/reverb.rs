@@ -1,22 +1,15 @@
 use std::sync::Arc;
 use realfft::num_complex::Complex;
-use realfft::{RealFftPlanner, RealToComplex, ComplexToReal};
+use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 use spotibai_core::generate_room_impulse_response;
 
 const BLOCK_SIZE: usize = 1024;
 const FFT_SIZE: usize = BLOCK_SIZE * 2; // 2048-point overlap-save
 const SPECTRUM_LEN: usize = FFT_SIZE / 2 + 1;
 
-/// Partitioned overlap-save stereo room reverb using `realfft` with
-/// **pre-allocated scratch buffers** (0 heap allocations in render loop!)
-/// and zero-cost hard bypass when disabled.
-pub struct PartitionedReverb {
-    enabled: bool,
-    dry_gain: f32,
-    wet_gain: f32,
-    target_dry: f32,
-    target_wet: f32,
-    mix_coeff: f32,
+/// Heavy ~3.3 MB partitioned FFT state allocated **lazily off the RT thread** only when
+/// Room Reverb is enabled, and swapped/dropped off the RT thread when disabled.
+pub struct ReverbEngine {
     num_partitions: usize,
     ir_fft_l: Vec<Vec<Complex<f32>>>,
     ir_fft_r: Vec<Vec<Complex<f32>>>,
@@ -28,7 +21,6 @@ pub struct PartitionedReverb {
     out_buf_l: Vec<f32>,
     out_buf_r: Vec<f32>,
     hop_pos: usize,
-    // Pre-allocated scratch buffers (zero heap allocations in render loop!)
     fft_time: Vec<f32>,
     fwd_scratch: Vec<Complex<f32>>,
     inv_scratch: Vec<Complex<f32>>,
@@ -39,8 +31,8 @@ pub struct PartitionedReverb {
     inv: Arc<dyn ComplexToReal<f32>>,
 }
 
-impl PartitionedReverb {
-    pub fn new(sample_rate: u32) -> Self {
+impl ReverbEngine {
+    pub fn build(sample_rate: u32) -> Box<Self> {
         let ir = generate_room_impulse_response(sample_rate, 2.1, 2.6);
         let mut planner = RealFftPlanner::<f32>::new();
         let fwd = planner.plan_fft_forward(FFT_SIZE);
@@ -82,13 +74,7 @@ impl PartitionedReverb {
         let fwd_scratch = fwd.make_scratch_vec();
         let inv_scratch = inv.make_scratch_vec();
 
-        Self {
-            enabled: false,
-            dry_gain: 1.0,
-            wet_gain: 0.0,
-            target_dry: 1.0,
-            target_wet: 0.0,
-            mix_coeff: 1.0 - (-1.0 / (0.05 * sample_rate.max(8000) as f32)).exp(),
+        Box::new(Self {
             num_partitions,
             ir_fft_l,
             ir_fft_r,
@@ -108,33 +94,16 @@ impl PartitionedReverb {
             ifft_out: vec![0.0; FFT_SIZE],
             fwd,
             inv,
-        }
+        })
     }
 
-    pub fn set_enabled(&mut self, enabled: bool) {
-        if self.enabled == enabled {
-            return;
+    fn reset(&mut self) {
+        for p in &mut self.fdl_l {
+            p.fill(Complex::default());
         }
-        self.enabled = enabled;
-        if enabled {
-            self.target_dry = 0.86;
-            self.target_wet = 0.32;
-        } else {
-            self.target_dry = 1.0;
-            self.target_wet = 0.0;
-            self.dry_gain = 1.0;
-            self.wet_gain = 0.0;
-            self.reset();
+        for p in &mut self.fdl_r {
+            p.fill(Complex::default());
         }
-    }
-
-    pub fn is_enabled(&self) -> bool {
-        self.enabled
-    }
-
-    pub fn reset(&mut self) {
-        for p in &mut self.fdl_l { p.fill(Complex::default()); }
-        for p in &mut self.fdl_r { p.fill(Complex::default()); }
         self.in_buf_l.fill(0.0);
         self.in_buf_r.fill(0.0);
         self.out_buf_l.fill(0.0);
@@ -144,15 +113,20 @@ impl PartitionedReverb {
     }
 
     fn process_block_fft(&mut self) {
-        // Forward FFT left (zero-alloc via pre-allocated scratch)
         self.fft_time.copy_from_slice(&self.in_buf_l);
-        let _ = self.fwd.process_with_scratch(&mut self.fft_time, &mut self.fdl_l[self.fdl_pos], &mut self.fwd_scratch);
+        let _ = self.fwd.process_with_scratch(
+            &mut self.fft_time,
+            &mut self.fdl_l[self.fdl_pos],
+            &mut self.fwd_scratch,
+        );
 
-        // Forward FFT right
         self.fft_time.copy_from_slice(&self.in_buf_r);
-        let _ = self.fwd.process_with_scratch(&mut self.fft_time, &mut self.fdl_r[self.fdl_pos], &mut self.fwd_scratch);
+        let _ = self.fwd.process_with_scratch(
+            &mut self.fft_time,
+            &mut self.fdl_r[self.fdl_pos],
+            &mut self.fwd_scratch,
+        );
 
-        // Accumulate complex multiplications across partitions
         self.acc_freq_l.fill(Complex::default());
         self.acc_freq_r.fill(Complex::default());
         let n_p = self.num_partitions;
@@ -175,24 +149,139 @@ impl PartitionedReverb {
             }
         }
 
-        // Inverse FFT left (keep second half — overlap-save valid samples)
-        let _ = self.inv.process_with_scratch(&mut self.acc_freq_l, &mut self.ifft_out, &mut self.inv_scratch);
+        let _ = self.inv.process_with_scratch(
+            &mut self.acc_freq_l,
+            &mut self.ifft_out,
+            &mut self.inv_scratch,
+        );
         self.out_buf_l.copy_from_slice(&self.ifft_out[BLOCK_SIZE..]);
 
-        // Inverse FFT right
-        let _ = self.inv.process_with_scratch(&mut self.acc_freq_r, &mut self.ifft_out, &mut self.inv_scratch);
+        let _ = self.inv.process_with_scratch(
+            &mut self.acc_freq_r,
+            &mut self.ifft_out,
+            &mut self.inv_scratch,
+        );
         self.out_buf_r.copy_from_slice(&self.ifft_out[BLOCK_SIZE..]);
 
-        // Slide input buffer (last BLOCK_SIZE becomes first BLOCK_SIZE)
         self.in_buf_l.copy_within(BLOCK_SIZE.., 0);
         self.in_buf_r.copy_within(BLOCK_SIZE.., 0);
         self.fdl_pos = (self.fdl_pos + 1) % n_p;
+    }
+}
+
+/// Partitioned overlap-save stereo room reverb shell (allocates **0 bytes** at boot when disabled).
+pub struct PartitionedReverb {
+    sample_rate: u32,
+    enabled: bool,
+    dry_gain: f32,
+    wet_gain: f32,
+    target_dry: f32,
+    target_wet: f32,
+    mix_coeff: f32,
+    engine: Option<Box<ReverbEngine>>,
+}
+
+impl PartitionedReverb {
+    /// Creates a zero-allocation reverb shell. Call `install_engine(build_engine(sr))` off the
+    /// RT thread (via `PlaybackCoordinator`), or `set_enabled(true)` in standalone unit tests.
+    pub fn new(sample_rate: u32) -> Self {
+        Self {
+            sample_rate,
+            enabled: false,
+            dry_gain: 1.0,
+            wet_gain: 0.0,
+            target_dry: 1.0,
+            target_wet: 0.0,
+            mix_coeff: 1.0 - (-1.0 / (0.05 * sample_rate.max(8000) as f32)).exp(),
+            engine: None,
+        }
+    }
+
+    pub fn build_engine(sample_rate: u32) -> Box<ReverbEngine> {
+        ReverbEngine::build(sample_rate)
+    }
+
+    pub fn install_engine(&mut self, mut engine: Box<ReverbEngine>) -> Option<Box<ReverbEngine>> {
+        engine.reset();
+        self.target_dry = 0.86;
+        self.target_wet = 0.32;
+        self.enabled = true;
+        self.engine.replace(engine)
+    }
+
+    pub fn take_engine(&mut self) -> Option<Box<ReverbEngine>> {
+        self.enabled = false;
+        self.target_dry = 1.0;
+        self.target_wet = 0.0;
+        self.dry_gain = 1.0;
+        self.wet_gain = 0.0;
+        self.engine.take()
+    }
+
+    pub fn has_engine(&self) -> bool {
+        self.engine.is_some()
+    }
+
+    /// Standalone toggle (used in unit tests/benchmarks). Real-time WASAPI code should use
+    /// `install_engine` / `take_engine` so neither alloc nor dealloc ever happens on the RT thread.
+    pub fn set_enabled(&mut self, enabled: bool) {
+        if enabled {
+            if self.engine.is_none() {
+                self.engine = Some(ReverbEngine::build(self.sample_rate));
+            }
+            if !self.enabled {
+                self.enabled = true;
+                self.target_dry = 0.86;
+                self.target_wet = 0.32;
+            }
+        } else {
+            self.enabled = false;
+            self.target_dry = 1.0;
+            self.target_wet = 0.0;
+            self.dry_gain = 1.0;
+            self.wet_gain = 0.0;
+            if let Some(ref mut e) = self.engine {
+                e.reset();
+            }
+        }
+    }
+
+    pub fn set_enabled_no_alloc(&mut self, enabled: bool) {
+        if enabled && self.engine.is_some() {
+            if !self.enabled {
+                self.enabled = true;
+                self.target_dry = 0.86;
+                self.target_wet = 0.32;
+            }
+        } else if !enabled {
+            self.enabled = false;
+            self.target_dry = 1.0;
+            self.target_wet = 0.0;
+            self.dry_gain = 1.0;
+            self.wet_gain = 0.0;
+            if let Some(ref mut e) = self.engine {
+                e.reset();
+            }
+        }
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled && self.engine.is_some()
+    }
+
+    pub fn reset(&mut self) {
+        if let Some(ref mut e) = self.engine {
+            e.reset();
+        }
     }
 
     pub fn process_buffer(&mut self, interleaved_stereo: &mut [f32]) {
         if !self.enabled {
             return;
         }
+        let Some(ref mut eng) = self.engine else {
+            return;
+        };
         let frames = interleaved_stereo.len() / 2;
         for f in 0..frames {
             self.dry_gain += (self.target_dry - self.dry_gain) * self.mix_coeff;
@@ -200,19 +289,19 @@ impl PartitionedReverb {
 
             let in_l = interleaved_stereo[f * 2];
             let in_r = interleaved_stereo[f * 2 + 1];
-            let wet_l = self.out_buf_l[self.hop_pos];
-            let wet_r = self.out_buf_r[self.hop_pos];
+            let wet_l = eng.out_buf_l[eng.hop_pos];
+            let wet_r = eng.out_buf_r[eng.hop_pos];
 
-            self.in_buf_l[BLOCK_SIZE + self.hop_pos] = in_l;
-            self.in_buf_r[BLOCK_SIZE + self.hop_pos] = in_r;
+            eng.in_buf_l[BLOCK_SIZE + eng.hop_pos] = in_l;
+            eng.in_buf_r[BLOCK_SIZE + eng.hop_pos] = in_r;
 
             interleaved_stereo[f * 2] = in_l * self.dry_gain + wet_l * self.wet_gain;
             interleaved_stereo[f * 2 + 1] = in_r * self.dry_gain + wet_r * self.wet_gain;
 
-            self.hop_pos += 1;
-            if self.hop_pos >= BLOCK_SIZE {
-                self.hop_pos = 0;
-                self.process_block_fft();
+            eng.hop_pos += 1;
+            if eng.hop_pos >= BLOCK_SIZE {
+                eng.hop_pos = 0;
+                eng.process_block_fft();
             }
         }
     }

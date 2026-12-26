@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::Arc;
 use bytes::Bytes;
@@ -9,7 +9,8 @@ use reqwest::Client;
 use symphonia::core::io::MediaSource;
 use tokio::runtime::Handle;
 
-const HTTP_CHUNK_BYTES: u64 = 2 * 1024 * 1024; // Bounded 2 MiB upstream Range chunk
+const HTTP_CHUNK_BYTES: u64 = 512 * 1024; // Bounded 512 KiB upstream Range chunk (1 MiB max / 2 decks)
+const FILE_BUF_BYTES: usize = 64 * 1024;
 
 pub struct ArcBytesSource {
     data: Arc<[u8]>,
@@ -287,9 +288,48 @@ impl MediaSource for MmapFileSource {
     }
 }
 
+/// Buffered file `MediaSource` (64 KiB `BufReader`) for local music & SSD-cached audio files.
+/// Avoids mapping 30-80 MB FLAC files into `spotibai.exe`'s Working Set while preserving `<0.5 ms` seeks.
+pub struct BufferedFileSource {
+    reader: BufReader<File>,
+    len: u64,
+}
+
+impl BufferedFileSource {
+    pub fn open(path: &Path) -> std::io::Result<Self> {
+        let file = File::open(path)?;
+        let len = file.metadata()?.len();
+        Ok(Self {
+            reader: BufReader::with_capacity(FILE_BUF_BYTES, file),
+            len,
+        })
+    }
+}
+
+impl Read for BufferedFileSource {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.reader.read(buf)
+    }
+}
+
+impl Seek for BufferedFileSource {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.reader.seek(pos)
+    }
+}
+
+impl MediaSource for BufferedFileSource {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+    fn byte_len(&self) -> Option<u64> {
+        Some(self.len)
+    }
+}
+
 /// Wrapper keeping a temporary HLS file alive for the lifetime of the decoder.
 pub struct OwnedTempFileSource {
-    file: File,
+    reader: BufReader<File>,
     len: u64,
     _guard: Arc<spotibai_sources::AssembledHlsAsset>,
 }
@@ -298,19 +338,23 @@ impl OwnedTempFileSource {
     pub fn open(path: &std::path::Path, guard: Arc<spotibai_sources::AssembledHlsAsset>) -> std::io::Result<Self> {
         let file = File::open(path)?;
         let len = file.metadata()?.len();
-        Ok(Self { file, len, _guard: guard })
+        Ok(Self {
+            reader: BufReader::with_capacity(FILE_BUF_BYTES, file),
+            len,
+            _guard: guard,
+        })
     }
 }
 
 impl Read for OwnedTempFileSource {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.file.read(buf)
+        self.reader.read(buf)
     }
 }
 
 impl Seek for OwnedTempFileSource {
     fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
-        self.file.seek(pos)
+        self.reader.seek(pos)
     }
 }
 
@@ -320,5 +364,35 @@ impl MediaSource for OwnedTempFileSource {
     }
     fn byte_len(&self) -> Option<u64> {
         Some(self.len)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::time::Instant;
+
+    #[test]
+    fn buffered_file_source_cached_seek_sub_half_ms() {
+        let mut tmp = tempfile::NamedTempFile::new().unwrap();
+        let data = vec![0x5Au8; 4 * 1024 * 1024];
+        tmp.write_all(&data).unwrap();
+        tmp.flush().unwrap();
+
+        let mut src = BufferedFileSource::open(tmp.path()).unwrap();
+        let mut buf = [0u8; 4096];
+        let mut samples = Vec::with_capacity(40);
+        for i in 0..40u64 {
+            let off = ((i * 97_331) % (4 * 1024 * 1024 - 4096)) & !4095;
+            let t0 = Instant::now();
+            src.seek(SeekFrom::Start(off)).unwrap();
+            let n = src.read(&mut buf).unwrap();
+            assert_eq!(n, 4096);
+            samples.push(t0.elapsed().as_micros());
+        }
+        samples.sort_unstable();
+        let p50_us = samples[samples.len() / 2];
+        assert!(p50_us < 500, "Expected < 500 us p50 cached seek, got {p50_us} us");
     }
 }

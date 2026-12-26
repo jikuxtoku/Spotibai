@@ -14,9 +14,9 @@ use spotibai_core::{
 use spotibai_db::{Database, HistoryRepo, SessionRepo};
 use spotibai_sources::{AudioPrefer, SourceService};
 use crate::decoder::{spawn_decoder, DeckDecoderHandle, DECK_RING_SAMPLES};
-use crate::dsp::{DspChain, CANONICAL_SAMPLE_RATE};
+use crate::dsp::{DspChain, PartitionedReverb, ReverbEngine, CANONICAL_SAMPLE_RATE};
 use crate::error::{AudioError, AudioResult};
-use crate::source_reader::{ArcBytesSource, HttpRangeSource, MmapFileSource, OwnedTempFileSource};
+use crate::source_reader::{ArcBytesSource, BufferedFileSource, HttpRangeSource, OwnedTempFileSource};
 use crate::wasapi::{enumerate_output_devices, start_wasapi_render, AudioOutputDeviceInfo, WasapiOutputHandle};
 
 const IDLE_SUSPEND_SECS: u64 = 30;
@@ -59,6 +59,11 @@ impl Default for RenderParamsSnapshot {
     }
 }
 
+enum ReverbSwapCommand {
+    Install(Box<ReverbEngine>),
+    TakeOut,
+}
+
 struct SharedRenderState {
     // Lock-free atomic telemetry written from WASAPI render thread
     rms_bits: AtomicU32,
@@ -75,6 +80,8 @@ struct SharedRenderState {
     params_box: Mutex<RenderParamsSnapshot>,
     deck_swap_box: Mutex<Option<Consumer<f32>>>,
     standby_swap_box: Mutex<Option<Consumer<f32>>>,
+    reverb_swap_box: Mutex<Option<ReverbSwapCommand>>,
+    reverb_drop_box: Mutex<Option<Box<ReverbEngine>>>,
     promote_standby: AtomicBool,
     clear_ring: AtomicBool,
 }
@@ -95,6 +102,8 @@ impl Default for SharedRenderState {
             params_box: Mutex::new(RenderParamsSnapshot::default()),
             deck_swap_box: Mutex::new(None),
             standby_swap_box: Mutex::new(None),
+            reverb_swap_box: Mutex::new(None),
+            reverb_drop_box: Mutex::new(None),
             promote_standby: AtomicBool::new(false),
             clear_ring: AtomicBool::new(false),
         }
@@ -324,6 +333,16 @@ impl PlaybackCoordinator {
     }
 
     pub fn set_speed_fx(&self, fx: SpeedFxPrefs) {
+        let wants_reverb = fx.reverb_enabled;
+        let had_reverb = self.params_cache.read().speed_fx.reverb_enabled;
+        // Drop any previously retired ReverbEngine off the RT thread
+        let _ = self.shared.reverb_drop_box.lock().take();
+        if wants_reverb && !had_reverb {
+            let engine = PartitionedReverb::build_engine(CANONICAL_SAMPLE_RATE);
+            *self.shared.reverb_swap_box.lock() = Some(ReverbSwapCommand::Install(engine));
+        } else if !wants_reverb && had_reverb {
+            *self.shared.reverb_swap_box.lock() = Some(ReverbSwapCommand::TakeOut);
+        }
         self.push_params(|p| p.speed_fx = fx);
     }
 
@@ -516,19 +535,19 @@ impl PlaybackCoordinator {
             let ext = mime_to_ext(&mime).to_string();
             return Ok((Box::new(ArcBytesSource::new(bytes)), Some(mime), Some(ext), track.loudness_db, codec.unwrap_or_else(|| "opus".into())));
         }
-        // 2. SSD disk cache (zero-copy mmap with File fallback)
+        // 2. SSD disk cache (64 KiB BufReader — never maps large audio into host Working Set)
         if let Some((path, mime, codec)) = self.sources.media_cache.get_disk_audio(&cache_key) {
-            let src = MmapFileSource::open_with_fallback(&path)?;
+            let src = BufferedFileSource::open(&path)?;
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("webm").to_string();
-            return Ok((src, Some(mime), Some(ext.clone()), track.loudness_db, codec.unwrap_or(ext)));
+            return Ok((Box::new(src), Some(mime), Some(ext.clone()), track.loudness_db, codec.unwrap_or(ext)));
         }
         // 3. Remote / Local resolution
         let stream = self.sources.resolve_stream(track, AudioPrefer::Opus, false, force_yt_dlp).await?;
         if stream.is_direct_file {
             let path = std::path::PathBuf::from(&stream.url);
-            let src = MmapFileSource::open_with_fallback(&path)?;
+            let src = BufferedFileSource::open(&path)?;
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("flac").to_string();
-            return Ok((src, Some(stream.mime_type), Some(ext), stream.loudness_db, stream.codec));
+            return Ok((Box::new(src), Some(stream.mime_type), Some(ext), stream.loudness_db, stream.codec));
         }
         if stream.is_hls {
             let asset = Arc::new(self.sources.hls.assemble(&stream.url).await?);
@@ -913,7 +932,9 @@ fn make_render_callback(
     let mut params = initial;
     dsp.set_volume(params.volume, true);
     dsp.set_eq(&params.eq_bands);
-    dsp.reverb.set_enabled(params.speed_fx.reverb_enabled);
+    if params.speed_fx.reverb_enabled {
+        dsp.reverb.install_engine(PartitionedReverb::build_engine(CANONICAL_SAMPLE_RATE));
+    }
 
     let mut ring_a: Option<Consumer<f32>> = None;
     let mut ring_b: Option<Consumer<f32>> = None;
@@ -931,7 +952,7 @@ fn make_render_callback(
                 params = g.clone();
                 dsp.set_volume(params.volume, params.volume_immediate);
                 dsp.set_eq(&params.eq_bands);
-                dsp.reverb.set_enabled(params.speed_fx.reverb_enabled);
+                dsp.reverb.set_enabled_no_alloc(params.speed_fx.reverb_enabled);
                 dsp.set_paused_fade(params.paused);
                 let eight_d = params.active_filters.contains(&AudioFilterPreset::EightD);
                 let karaoke = params.active_filters.contains(&AudioFilterPreset::Karaoke);
@@ -949,6 +970,19 @@ fn make_render_callback(
             }
         }
 
+        if let Some(mut sw) = shared.reverb_swap_box.try_lock() {
+            if let Some(cmd) = sw.take() {
+                let retired = match cmd {
+                    ReverbSwapCommand::Install(eng) => dsp.reverb.install_engine(eng),
+                    ReverbSwapCommand::TakeOut => dsp.reverb.take_engine(),
+                };
+                if let Some(old_eng) = retired {
+                    if let Some(mut drop_slot) = shared.reverb_drop_box.try_lock() {
+                        *drop_slot = Some(old_eng);
+                    }
+                }
+            }
+        }
         if let Some(mut sw) = shared.deck_swap_box.try_lock() {
             if let Some(new_c) = sw.take() {
                 ring_a = Some(new_c);

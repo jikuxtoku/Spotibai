@@ -160,7 +160,8 @@ impl Database {
             "PRAGMA journal_mode = WAL;
              PRAGMA foreign_keys = ON;
              PRAGMA synchronous = NORMAL;
-             PRAGMA busy_timeout = 5000;",
+             PRAGMA busy_timeout = 5000;
+             PRAGMA cache_size = -2000;",
         )?;
 
         conn.execute_batch(BASE_SCHEMA_SQL)?;
@@ -196,6 +197,13 @@ impl Database {
             c.execute_batch(&format!("PRAGMA mmap_size = {bytes};"))?;
             Ok(())
         })
+    }
+
+    pub fn shrink_memory(&self) {
+        let _ = self.with_conn(|c| {
+            c.execute_batch("PRAGMA shrink_memory;")?;
+            Ok(())
+        });
     }
 
     pub fn active_profile_id(&self) -> String {

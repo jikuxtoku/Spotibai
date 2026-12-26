@@ -74,8 +74,8 @@ impl MediaCacheService {
             lyrics_dir,
             max_cache_bytes: Arc::new(AtomicU64::new(max_bytes)),
             background_throttled: Arc::new(AtomicBool::new(false)),
-            // Bounded 10 MiB hot seek cache (eliminates v2.1.0's 32 MiB heap cache)
-            hot_cap_bytes: Arc::new(AtomicU64::new(10 * 1024 * 1024)),
+            // Bounded 4 MiB hot seek cache (OS page cache handles SSD reads < 0.5 ms)
+            hot_cap_bytes: Arc::new(AtomicU64::new(4 * 1024 * 1024)),
             hot: Arc::new(Mutex::new((LruCache::unbounded(), 0))),
             in_flight: Arc::new(Mutex::new(HashSet::new())),
             runtime_handle: Arc::new(Mutex::new(None)),
@@ -92,6 +92,12 @@ impl MediaCacheService {
 
     pub fn artwork_dir(&self) -> &Path {
         &self.artwork_dir
+    }
+
+    pub fn clear_hot(&self) {
+        let mut g = self.hot.lock();
+        g.0.clear();
+        g.1 = 0;
     }
 
     pub fn set_hot_cap_bytes(&self, cap: u64) {

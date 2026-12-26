@@ -9,7 +9,7 @@ use sha1::{Digest, Sha1};
 use url::Url;
 use crate::error::{SourceError, SourceResult};
 
-const MAX_RAM_BYTES: usize = 12 * 1024 * 1024; // Tightened from v2.1.0's 48 MiB
+const MAX_RAM_BYTES: usize = 4 * 1024 * 1024; // Spill tracks > 4 MiB directly to disk temp file
 const LARGE_PLAYLIST_SEGMENTS: usize = 240;
 const CONCURRENCY: usize = 10;
 

@@ -8,7 +8,7 @@ pub use eq::GraphicEq15;
 pub use fx_extra::ExtraFilterFx;
 pub use limiter::SoftKneeLimiter;
 pub use pitch_shifter::HannHermitePitchShifter;
-pub use reverb::PartitionedReverb;
+pub use reverb::{PartitionedReverb, ReverbEngine};
 
 use spotibai_core::{volume_to_perceptual_gain, EQ_BAND_COUNT};
 

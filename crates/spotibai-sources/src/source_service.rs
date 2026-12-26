@@ -116,7 +116,7 @@ impl SourceService {
             history_repo,
             favorites_repo,
             stream_cache: Arc::new(Mutex::new(LruCache::new(NonZeroUsize::new(MAX_MEM_STREAM_CACHE).unwrap()))),
-            search_mem_cache: Arc::new(Mutex::new(LruCache::new(NonZeroUsize::new(250).unwrap()))),
+            search_mem_cache: Arc::new(Mutex::new(LruCache::new(NonZeroUsize::new(40).unwrap()))),
             runtime_handle: Arc::new(Mutex::new(None)),
         }
     }
@@ -153,6 +153,36 @@ impl SourceService {
 
     pub fn clear_search_cache(&self) {
         self.search_mem_cache.lock().clear();
+    }
+
+    /// Drops expired search & stream cache entries and optionally clears hot RAM audio buffers.
+    pub fn prune_idle_caches(&self, clear_hot: bool) {
+        let now = now_ms();
+        {
+            let mut sc = self.search_mem_cache.lock();
+            let expired: Vec<String> = sc
+                .iter()
+                .filter(|(_, (_, exp))| *exp <= now)
+                .map(|(k, _)| k.clone())
+                .collect();
+            for k in expired {
+                sc.pop(&k);
+            }
+        }
+        {
+            let mut st = self.stream_cache.lock();
+            let expired: Vec<String> = st
+                .iter()
+                .filter(|(_, v)| v.expires_at_ms <= now)
+                .map(|(k, _)| k.clone())
+                .collect();
+            for k in expired {
+                st.pop(&k);
+            }
+        }
+        if clear_hot {
+            self.media_cache.clear_hot();
+        }
     }
 
     pub fn search_instant_local(&self, query: &str, limit: usize) -> Vec<Track> {

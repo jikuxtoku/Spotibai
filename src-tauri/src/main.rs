@@ -102,7 +102,7 @@ fn main() {
 
     let (db, mig_res) = Database::open(&paths.db_path, &paths.default_music_dir.to_string_lossy())
         .expect("Failed to open SQLite database");
-    let _ = db.enable_mmap(64 * 1024 * 1024);
+    let _ = db.enable_mmap(8 * 1024 * 1024);
     info!("SQLite ready (migrations applied: {:?})", mig_res.applied_versions);
 
     let profile_repo = ProfileRepo::new(db.clone());
