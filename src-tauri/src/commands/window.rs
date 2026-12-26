@@ -6,8 +6,8 @@ use spotibai_core::{EfficiencyMode, EfficiencyRuntimeState, MiniPlayerStateSnaps
 use crate::state::AppState;
 use crate::tray::{update_tray_tooltip, TrayStatePayload};
 use crate::windows::{
-    create_mini_window, destroy_mini_window, destroy_splash_window, is_stress_mode,
-    resume_main_webview_if_suspended, schedule_main_webview_suspend,
+    create_mini_window, destroy_splash_window, is_stress_mode,
+    resume_main_webview_if_suspended, schedule_main_webview_suspend, suspend_and_hide_mini_window,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -69,16 +69,26 @@ fn show_mini_and_hide_main(app: &AppHandle, state: &AppState) {
 pub fn set_mini_mode_inner(app: &AppHandle, state: &AppState, enabled: bool) -> Result<bool, String> {
     state.is_mini_mode.store(enabled, Ordering::Relaxed);
     if enabled {
+        let already_pooled = app.get_webview_window("mini").is_some();
         let _ = create_mini_window(app, state).map_err(|e| e.to_string())?;
-        let _ = app.emit_to("main", "window:mini-mode-changed", true);
-        let _ = app.emit_to("main", "mini:request-state", ());
-        // Failsafe: show mini after 700 ms if `app_surface_ready("mini")` hasn't fired yet.
-        let app_c = app.clone();
-        let st_c = state.clone();
-        state.runtime_handle.spawn(async move {
-            tokio::time::sleep(Duration::from_millis(700)).await;
-            show_mini_and_hide_main(&app_c, &st_c);
-        });
+        state.emit_to_main_if_awake(app, "window:mini-mode-changed", true);
+        state.emit_to_main_if_awake(app, "mini:request-state", ());
+        if already_pooled {
+            if let Some(main) = app.get_webview_window("main") {
+                let _ = main.hide();
+            }
+            state.window_visible.store(false, Ordering::Relaxed);
+            state.emit_to_main_if_awake(app, "window:visibility-changed", false);
+            schedule_main_webview_suspend(app, state, 2500);
+        } else {
+            // Failsafe: show mini after 700 ms if `app_surface_ready("mini")` hasn't fired yet.
+            let app_c = app.clone();
+            let st_c = state.clone();
+            state.runtime_handle.spawn(async move {
+                tokio::time::sleep(Duration::from_millis(700)).await;
+                show_mini_and_hide_main(&app_c, &st_c);
+            });
+        }
     } else {
         state.mini_ready_shown.store(false, Ordering::SeqCst);
         if let Some(main) = app.get_webview_window("main") {
@@ -91,7 +101,7 @@ pub fn set_mini_mode_inner(app: &AppHandle, state: &AppState, enabled: bool) -> 
             state.emit_efficiency_snapshot(app);
             let _ = main.emit("window:mini-mode-changed", false);
         }
-        destroy_mini_window(app);
+        suspend_and_hide_mini_window(app, state);
     }
     Ok(enabled)
 }

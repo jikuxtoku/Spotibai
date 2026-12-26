@@ -41,6 +41,8 @@ pub const WEBVIEW2_BROWSER_ARGS: &str = concat!(
     "--disable-print-preview ",
     "--disk-cache-size=20971520 ",
     "--media-cache-size=1048576 ",
+    "--disable-gpu-shader-disk-cache ",
+    "--gpu-program-cache-size-kb=2048 ",
     "--js-flags=\"--max-old-space-size=96 --optimize-for-size\" ",
     "--renderer-process-limit=1"
 );
@@ -239,14 +241,32 @@ pub fn create_main_window(app: &AppHandle, state: &AppState) -> tauri::Result<We
 
 pub fn create_mini_window(app: &AppHandle, state: &AppState) -> tauri::Result<WebviewWindow> {
     if let Some(existing) = app.get_webview_window("mini") {
-        if state.mini_ready_shown.load(Ordering::SeqCst) {
-            let _ = existing.show();
-            let _ = existing.set_focus();
+        // Pooled lazy MiniPlayer: resume suspended WebView2 instead of destroying/recreating
+        resume_mini_webview_if_suspended(app, state);
+        #[cfg(windows)]
+        if let Ok(hwnd) = existing.hwnd() {
+            let h = hwnd.0 as isize;
+            let w_clone = existing.clone();
+            let bounds_path = state.paths.data_dir.join("mini-bounds.json");
+            let _ = existing.run_on_main_thread(move || {
+                let wa = spotibai_platform_win::monitor_work_area(h);
+                let saved: Option<(i32, i32)> = std::fs::read_to_string(&bounds_path)
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                    .and_then(|v| Some((v.get("x")?.as_i64()? as i32, v.get("y")?.as_i64()? as i32)));
+                let (ix, iy) = saved.unwrap_or((wa.2 - 432, wa.3 - 108));
+                let (x, y) = spotibai_platform_win::clamp_rect_to_work_area(ix, iy, 416, 92, wa, 12);
+                let _ = w_clone.set_position(tauri::PhysicalPosition::new(x, y));
+            });
         }
+        state.mini_ready_shown.store(true, Ordering::SeqCst);
+        let _ = existing.show();
+        let _ = existing.set_focus();
         return Ok(existing);
     }
 
     state.mini_ready_shown.store(false, Ordering::SeqCst);
+    state.mini_suspended.store(false, Ordering::SeqCst);
     let prefs = state.prefs.get_merged();
     let url = format!("index.html?mode=mini&theme={}", theme_query(prefs.theme));
     let data_dir = state.paths.data_dir.join("webview2");
@@ -298,10 +318,14 @@ pub fn create_mini_window(app: &AppHandle, state: &AppState) -> tauri::Result<We
                 &bounds_path,
                 serde_json::json!({ "x": pos.x, "y": pos.y }).to_string(),
             );
-        } else if let WindowEvent::CloseRequested { .. } = event {
-            st.is_mini_mode.store(false, Ordering::Relaxed);
-            st.mini_ready_shown.store(false, Ordering::SeqCst);
-            let _ = app_handle.emit_to("main", "window:mini-mode-changed", false);
+        } else if let WindowEvent::CloseRequested { api, .. } = event {
+            if !st.is_quitting.load(Ordering::SeqCst) {
+                api.prevent_close();
+                st.is_mini_mode.store(false, Ordering::Relaxed);
+                st.mini_ready_shown.store(false, Ordering::SeqCst);
+                suspend_and_hide_mini_window(&app_handle, &st);
+                st.emit_to_main_if_awake(&app_handle, "window:mini-mode-changed", false);
+            }
         }
     });
 
@@ -318,6 +342,38 @@ pub fn destroy_mini_window(app: &AppHandle) {
     if let Some(mini) = app.get_webview_window("mini") {
         let _ = mini.destroy();
     }
+}
+
+/// Pools the lazily-created MiniPlayer WebView2 instead of destroying/recreating it on every
+/// toggle — eliminates the v2.2.0 `+25.8 MB / +223 handle` 50x toggle leak.
+pub fn suspend_and_hide_mini_window(app: &AppHandle, state: &AppState) {
+    if let Some(mini) = app.get_webview_window("mini") {
+        let _ = mini.hide();
+        if !state.mini_suspended.swap(true, Ordering::SeqCst) {
+            #[cfg(windows)]
+            if !is_stress_mode() && is_suspend_enabled() {
+                let _ = mini.with_webview(|wv| {
+                    let controller = wv.controller();
+                    let _ = spotibai_platform_win::webview2_suspend::suspend_webview2(&controller);
+                });
+            }
+        }
+    }
+}
+
+pub fn resume_mini_webview_if_suspended(app: &AppHandle, state: &AppState) {
+    if !state.mini_suspended.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    #[cfg(windows)]
+    if let Some(mini) = app.get_webview_window("mini") {
+        let _ = mini.with_webview(|wv| {
+            let controller = wv.controller();
+            let _ = spotibai_platform_win::webview2_suspend::resume_webview2(&controller);
+        });
+    }
+    #[cfg(not(windows))]
+    let _ = app;
 }
 
 pub fn is_suspend_enabled() -> bool {
@@ -411,6 +467,7 @@ pub fn schedule_unfocused_memory_tier(app: &AppHandle, state: &AppState, focus_e
         let mut elapsed_unfocused_ms = 0u64;
         let mut occluded_ms = 0u64;
         let mut entered_tier1 = false;
+        append_mem_log(&st, "Focused(false) -> unfocused memory watcher started");
 
         loop {
             let sleep_ms = if st.occluded_suspend.load(Ordering::Relaxed) {
@@ -473,6 +530,9 @@ pub fn schedule_unfocused_memory_tier(app: &AppHandle, state: &AppState, focus_e
                         suspend_main_webview_now(&h, &st);
                     }
                 } else {
+                    if occluded_ms > 0 {
+                        append_mem_log(&st, &format!("Occlusion cleared early after {occluded_ms}ms"));
+                    }
                     occluded_ms = 0;
                 }
             }

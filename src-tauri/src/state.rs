@@ -40,6 +40,7 @@ pub struct AppState {
     pub window_focused: Arc<AtomicBool>,
     pub is_quitting: Arc<AtomicBool>,
     pub main_suspended: Arc<AtomicBool>,
+    pub mini_suspended: Arc<AtomicBool>,
     pub main_suspend_confirmed: Arc<AtomicBool>,
     pub main_reconcile_dirty: Arc<AtomicBool>,
     pub occluded_suspend: Arc<AtomicBool>,
@@ -182,6 +183,7 @@ impl AppState {
     pub fn begin_quit(&self, app: &AppHandle) {
         self.is_quitting.store(true, Ordering::SeqCst);
         let _ = app.emit("app:before-quit", ());
+        crate::windows::destroy_mini_window(app);
         self.audio.flush_session_sync();
         self.audio.stop();
         self.hotkeys.unregister_all();

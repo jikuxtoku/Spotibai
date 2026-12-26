@@ -172,6 +172,7 @@ fn main() {
         window_focused: Arc::new(AtomicBool::new(true)),
         is_quitting: Arc::new(AtomicBool::new(false)),
         main_suspended: Arc::new(AtomicBool::new(false)),
+        mini_suspended: Arc::new(AtomicBool::new(false)),
         main_suspend_confirmed: Arc::new(AtomicBool::new(false)),
         main_reconcile_dirty: Arc::new(AtomicBool::new(false)),
         occluded_suspend: Arc::new(AtomicBool::new(false)),
