@@ -21,7 +21,7 @@ use crate::error::{AudioError, AudioResult};
 pub const DECK_RING_SAMPLES: usize = 16_384 * 2;
 
 pub struct DecodeControl {
-    pub cancel: AtomicBool,
+    pub cancel: Arc<AtomicBool>,
     pub seek_request_ms: AtomicU64, // u64::MAX = none
     pub duration_ms: AtomicU64,
     pub decoded_frames: AtomicU64,
@@ -29,16 +29,22 @@ pub struct DecodeControl {
     pub failed: AtomicBool,
 }
 
-impl Default for DecodeControl {
-    fn default() -> Self {
+impl DecodeControl {
+    pub fn new_with_cancel(cancel: Arc<AtomicBool>) -> Self {
         Self {
-            cancel: AtomicBool::new(false),
+            cancel,
             seek_request_ms: AtomicU64::new(u64::MAX),
             duration_ms: AtomicU64::new(0),
             decoded_frames: AtomicU64::new(0),
             eof: AtomicBool::new(false),
             failed: AtomicBool::new(false),
         }
+    }
+}
+
+impl Default for DecodeControl {
+    fn default() -> Self {
+        Self::new_with_cancel(Arc::new(AtomicBool::new(false)))
     }
 }
 
@@ -65,6 +71,17 @@ impl DeckDecoderHandle {
             let _ = j.join();
         }
     }
+
+    /// Cancels the decoder and joins its OS thread off the Tokio async worker pool.
+    pub async fn cancel_async(&mut self) {
+        self.control.cancel.store(true, Ordering::Release);
+        if let Some(j) = self.join.take() {
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = j.join();
+            })
+            .await;
+        }
+    }
 }
 
 impl Drop for DeckDecoderHandle {
@@ -80,84 +97,110 @@ pub fn build_codec_registry() -> CodecRegistry {
     codecs
 }
 
-/// Spawns a dedicated background decode thread writing 48 kHz interleaved stereo `f32`
-/// into the wait-free SPSC `rtrb::Producer<f32>`.
-pub fn spawn_decoder(
+fn spawn_decode_thread_inner(
     source: Box<dyn MediaSource>,
-    mime_hint: Option<&str>,
-    ext_hint: Option<&str>,
+    mime_hint: Option<String>,
+    ext_hint: Option<String>,
     start_position_ms: u64,
     mut producer: Producer<f32>,
-) -> AudioResult<(DeckDecoderHandle, DecodedStreamInfo)> {
-    let mut hint = Hint::new();
-    if let Some(ext) = ext_hint {
-        hint.with_extension(ext.trim_start_matches('.'));
-    }
-    if let Some(mime) = mime_hint {
-        hint.mime_type(mime);
-    }
-
-    let mss = MediaSourceStream::new(source, Default::default());
-    let fmt_opts = FormatOptions::default();
-    let mut format = symphonia::default::get_probe()
-        .probe(&hint, mss, fmt_opts, MetadataOptions::default())
-        .map_err(|e| AudioError::Decode(format!("probe failed: {e}")))?;
-
-    let track = format
-        .default_track(TrackType::Audio)
-        .ok_or(AudioError::NoAudioTrack)?;
-    let track_id = track.id;
-    let track_num_frames = track.num_frames;
-    let track_duration = track.duration;
-    let track_time_base = track.time_base;
-    let codec_params = track
-        .codec_params
-        .as_ref()
-        .and_then(|p| p.audio())
-        .ok_or(AudioError::NoAudioTrack)?
-        .clone();
-
-    let sample_rate = codec_params.sample_rate.unwrap_or(CANONICAL_SAMPLE_RATE);
-    let channels = codec_params.channels.as_ref().map(|c| c.count()).unwrap_or(2).max(1);
-    let duration_ms = match (track_duration, track_time_base, track_num_frames) {
-        (Some(d), Some(tb), _) => tb
-            .calc_duration(d)
-            .map(|t| t.as_millis().max(0) as u64)
-            .unwrap_or(0),
-        (_, _, Some(frames)) => frames.saturating_mul(1000) / sample_rate.max(1) as u64,
-        _ => 0,
-    };
-
-    let codecs = build_codec_registry();
-    let mut decoder = codecs
-        .make_audio_decoder(&codec_params, &AudioDecoderOptions::default())
-        .map_err(|e| AudioError::Decode(format!("decoder init failed: {e}")))?;
-    let codec_name = decoder.codec_info().short_name.to_string();
-
-    if start_position_ms > 0 {
-        let time = Time::try_from_nanos_u128((start_position_ms as u128).saturating_mul(1_000_000))
-            .unwrap_or_else(Time::default);
-        let _ = format.seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(track_id) });
-        decoder.reset();
-    }
-
-    let control = Arc::new(DecodeControl::default());
-    control.duration_ms.store(duration_ms, Ordering::Relaxed);
-    control
-        .decoded_frames
-        .store((start_position_ms * CANONICAL_SAMPLE_RATE as u64) / 1000, Ordering::Relaxed);
-
-    let info = DecodedStreamInfo {
-        duration_ms,
-        sample_rate,
-        channels,
-        codec: codec_name,
-    };
-
-    let ctrl_clone = control.clone();
-    let join = thread::Builder::new()
+    control: Arc<DecodeControl>,
+    on_ready: Box<dyn FnOnce(AudioResult<DecodedStreamInfo>) + Send>,
+) -> AudioResult<JoinHandle<()>> {
+    let ctrl_clone = control;
+    thread::Builder::new()
         .name("spotibai-decode".into())
         .spawn(move || {
+            let mut hint = Hint::new();
+            if let Some(ref ext) = ext_hint {
+                hint.with_extension(ext.trim_start_matches('.'));
+            }
+            if let Some(ref mime) = mime_hint {
+                hint.mime_type(mime);
+            }
+
+            let mss = MediaSourceStream::new(source, Default::default());
+            let fmt_opts = FormatOptions::default();
+            let mut format = match symphonia::default::get_probe()
+                .probe(&hint, mss, fmt_opts, MetadataOptions::default())
+            {
+                Ok(f) => f,
+                Err(e) => {
+                    on_ready(Err(AudioError::Decode(format!("probe failed: {e}"))));
+                    return;
+                }
+            };
+
+            let track = match format.default_track(TrackType::Audio) {
+                Some(t) => t,
+                None => {
+                    on_ready(Err(AudioError::NoAudioTrack));
+                    return;
+                }
+            };
+            let track_id = track.id;
+            let track_num_frames = track.num_frames;
+            let track_duration = track.duration;
+            let track_time_base = track.time_base;
+            let codec_params = match track
+                .codec_params
+                .as_ref()
+                .and_then(|p| p.audio())
+                .cloned()
+            {
+                Some(p) => p,
+                None => {
+                    on_ready(Err(AudioError::NoAudioTrack));
+                    return;
+                }
+            };
+
+            let sample_rate = codec_params.sample_rate.unwrap_or(CANONICAL_SAMPLE_RATE);
+            let channels = codec_params.channels.as_ref().map(|c| c.count()).unwrap_or(2).max(1);
+            let duration_ms = match (track_duration, track_time_base, track_num_frames) {
+                (Some(d), Some(tb), _) => tb
+                    .calc_duration(d)
+                    .map(|t| t.as_millis().max(0) as u64)
+                    .unwrap_or(0),
+                (_, _, Some(frames)) => frames.saturating_mul(1000) / sample_rate.max(1) as u64,
+                _ => 0,
+            };
+
+            let codecs = build_codec_registry();
+            let mut decoder = match codecs
+                .make_audio_decoder(&codec_params, &AudioDecoderOptions::default())
+            {
+                Ok(d) => d,
+                Err(e) => {
+                    on_ready(Err(AudioError::Decode(format!("decoder init failed: {e}"))));
+                    return;
+                }
+            };
+            let codec_name = decoder.codec_info().short_name.to_string();
+
+            if start_position_ms > 0 {
+                let time = Time::try_from_nanos_u128((start_position_ms as u128).saturating_mul(1_000_000))
+                    .unwrap_or_else(Time::default);
+                let _ = format.seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(track_id) });
+                decoder.reset();
+            }
+
+            if ctrl_clone.cancel.load(Ordering::Acquire) {
+                on_ready(Err(AudioError::Decode("decoder cancelled".into())));
+                return;
+            }
+
+            ctrl_clone.duration_ms.store(duration_ms, Ordering::Relaxed);
+            ctrl_clone
+                .decoded_frames
+                .store((start_position_ms * CANONICAL_SAMPLE_RATE as u64) / 1000, Ordering::Relaxed);
+
+            on_ready(Ok(DecodedStreamInfo {
+                duration_ms,
+                sample_rate,
+                channels,
+                codec: codec_name,
+            }));
+
             let mut resampler_pos = 0.0f64;
             let mut prev_l = 0.0f32;
             let mut prev_r = 0.0f32;
@@ -293,7 +336,89 @@ pub fn spawn_decoder(
                 }
             }
         })
-        .map_err(|e| AudioError::Decode(format!("spawn decode thread failed: {e}")))?;
+        .map_err(|e| AudioError::Decode(format!("spawn decode thread failed: {e}")))
+}
 
-    Ok((DeckDecoderHandle { control, join: Some(join) }, info))
+/// Async-safe decoder launcher: spawns the dedicated `"spotibai-decode"` OS thread FIRST so
+/// `symphonia` probing, codec init, and initial seek never execute `block_on` on a Tokio worker.
+pub async fn spawn_decoder_async(
+    source: Box<dyn MediaSource>,
+    mime_hint: Option<String>,
+    ext_hint: Option<String>,
+    start_position_ms: u64,
+    producer: Producer<f32>,
+    cancel: Arc<AtomicBool>,
+) -> AudioResult<(DeckDecoderHandle, DecodedStreamInfo)> {
+    let control = Arc::new(DecodeControl::new_with_cancel(cancel));
+    let (tx, rx) = tokio::sync::oneshot::channel::<AudioResult<DecodedStreamInfo>>();
+    let join = spawn_decode_thread_inner(
+        source,
+        mime_hint,
+        ext_hint,
+        start_position_ms,
+        producer,
+        control.clone(),
+        Box::new(move |res| {
+            let _ = tx.send(res);
+        }),
+    )?;
+
+    match rx.await {
+        Ok(Ok(info)) => Ok((DeckDecoderHandle { control, join: Some(join) }, info)),
+        Ok(Err(e)) => {
+            control.cancel.store(true, Ordering::Release);
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = join.join();
+            })
+            .await;
+            Err(e)
+        }
+        Err(_) => {
+            control.cancel.store(true, Ordering::Release);
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = join.join();
+            })
+            .await;
+            Err(AudioError::Decode("decode thread exited during probe".into()))
+        }
+    }
+}
+
+/// Spawns a dedicated background decode thread writing 48 kHz interleaved stereo `f32`
+/// into the wait-free SPSC `rtrb::Producer<f32>`.
+/// All probing runs on the spawned OS thread, never on the caller's thread.
+pub fn spawn_decoder(
+    source: Box<dyn MediaSource>,
+    mime_hint: Option<&str>,
+    ext_hint: Option<&str>,
+    start_position_ms: u64,
+    producer: Producer<f32>,
+) -> AudioResult<(DeckDecoderHandle, DecodedStreamInfo)> {
+    let control = Arc::new(DecodeControl::default());
+    let (tx, rx) = std::sync::mpsc::channel::<AudioResult<DecodedStreamInfo>>();
+    let join = spawn_decode_thread_inner(
+        source,
+        mime_hint.map(str::to_string),
+        ext_hint.map(str::to_string),
+        start_position_ms,
+        producer,
+        control.clone(),
+        Box::new(move |res| {
+            let _ = tx.send(res);
+        }),
+    )?;
+
+    match rx.recv() {
+        Ok(Ok(info)) => Ok((DeckDecoderHandle { control, join: Some(join) }, info)),
+        Ok(Err(e)) => {
+            control.cancel.store(true, Ordering::Release);
+            let _ = join.join();
+            Err(e)
+        }
+        Err(_) => {
+            control.cancel.store(true, Ordering::Release);
+            let _ = join.join();
+            Err(AudioError::Decode("decode thread exited during probe".into()))
+        }
+    }
 }

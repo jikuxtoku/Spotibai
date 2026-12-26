@@ -89,14 +89,20 @@ pub struct Requester {
 pub struct Track {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub queue_item_id: Option<String>,
+    #[serde(default)]
     pub encoded: String,
     pub identifier: String,
     pub title: String,
     pub author: String,
+    #[serde(default)]
     pub duration_ms: f64,
+    #[serde(default)]
     pub is_stream: bool,
+    #[serde(default)]
     pub is_seekable: bool,
+    #[serde(default)]
     pub uri: Option<String>,
+    #[serde(default)]
     pub artwork_url: Option<String>,
     pub source: SearchSource,
     #[serde(skip_serializing_if = "Option::is_none")]

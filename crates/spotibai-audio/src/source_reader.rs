@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use bytes::Bytes;
 use memmap2::Mmap;
@@ -70,6 +71,7 @@ pub struct HttpRangeSource {
     pos: u64,
     buf_start: u64,
     buf: Bytes,
+    cancel: Arc<AtomicBool>,
 }
 
 impl HttpRangeSource {
@@ -79,6 +81,7 @@ impl HttpRangeSource {
         url: String,
         headers: HashMap<String, String>,
         content_length: Option<u64>,
+        cancel: Arc<AtomicBool>,
     ) -> Self {
         Self {
             handle,
@@ -89,10 +92,17 @@ impl HttpRangeSource {
             pos: 0,
             buf_start: 0,
             buf: Bytes::new(),
+            cancel,
         }
     }
 
     fn fill_at(&mut self, offset: u64) -> std::io::Result<()> {
+        if self.cancel.load(Ordering::Acquire) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "decoder cancelled",
+            ));
+        }
         if let Some(len) = self.total_len {
             if offset >= len {
                 self.buf = Bytes::new();
@@ -108,15 +118,40 @@ impl HttpRangeSource {
         let http = self.http.clone();
         let url = self.url.clone();
         let headers = self.headers.clone();
+        let cancel = self.cancel.clone();
 
         let fetched = self.handle.block_on(async move {
+            let wait_cancel = |flag: Arc<AtomicBool>| async move {
+                loop {
+                    if flag.load(Ordering::Acquire) {
+                        return;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+            };
             let mut last_err = None;
             for attempt in 0..2 {
+                if cancel.load(Ordering::Acquire) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::Interrupted,
+                        "decoder cancelled",
+                    ));
+                }
                 let mut req = http.get(&url).header("Range", format!("bytes={offset}-{end}"));
                 for (k, v) in &headers {
                     req = req.header(k, v);
                 }
-                match req.send().await {
+                let send_res = tokio::select! {
+                    biased;
+                    _ = wait_cancel(cancel.clone()) => {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::Interrupted,
+                            "decoder cancelled",
+                        ));
+                    }
+                    res = req.send() => res,
+                };
+                match send_res {
                     Ok(resp) => {
                         let status = resp.status().as_u16();
                         if matches!(status, 403 | 410) {
@@ -145,16 +180,31 @@ impl HttpRangeSource {
                                     None
                                 }
                             });
-                        let bytes = resp
-                            .bytes()
-                            .await
-                            .map_err(|e| std::io::Error::other(e.to_string()))?;
+                        let bytes = tokio::select! {
+                            biased;
+                            _ = wait_cancel(cancel.clone()) => {
+                                return Err(std::io::Error::new(
+                                    std::io::ErrorKind::Interrupted,
+                                    "decoder cancelled",
+                                ));
+                            }
+                            b = resp.bytes() => b.map_err(|e| std::io::Error::other(e.to_string()))?,
+                        };
                         return Ok((bytes, total));
                     }
                     Err(e) => {
                         last_err = Some(std::io::Error::other(e.to_string()));
                         if attempt == 0 {
-                            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                            tokio::select! {
+                                biased;
+                                _ = wait_cancel(cancel.clone()) => {
+                                    return Err(std::io::Error::new(
+                                        std::io::ErrorKind::Interrupted,
+                                        "decoder cancelled",
+                                    ));
+                                }
+                                _ = tokio::time::sleep(std::time::Duration::from_millis(200)) => {}
+                            }
                         }
                     }
                 }
@@ -245,6 +295,13 @@ impl MmapFileSource {
     }
 
     pub fn open_with_fallback(path: &Path) -> std::io::Result<Box<dyn MediaSource>> {
+        let len = std::fs::metadata(path)?.len();
+        if len == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "audio file is empty",
+            ));
+        }
         match Self::open(path) {
             Ok(m) => Ok(Box::new(m)),
             Err(_) => Ok(Box::new(File::open(path)?)),
@@ -299,6 +356,12 @@ impl BufferedFileSource {
     pub fn open(path: &Path) -> std::io::Result<Self> {
         let file = File::open(path)?;
         let len = file.metadata()?.len();
+        if len == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "audio file is empty",
+            ));
+        }
         Ok(Self {
             reader: BufReader::with_capacity(FILE_BUF_BYTES, file),
             len,

@@ -173,11 +173,35 @@ impl MediaCacheService {
         if !audio_path.is_file() {
             return None;
         }
+        let len = fs::metadata(&audio_path).ok()?.len();
+        if len == 0 {
+            let _ = fs::remove_file(&audio_path);
+            let _ = fs::remove_file(&meta_path);
+            return None;
+        }
         meta.last_accessed_at_ms = Utc::now().timestamp_millis();
         if let Ok(updated) = serde_json::to_string(&meta) {
             let _ = fs::write(meta_path, updated);
         }
         Some((audio_path, meta.mime_type, meta.codec))
+    }
+
+    pub fn remove_disk_audio(&self, cache_key: &str) {
+        let hash = Self::key_hash(cache_key);
+        let meta_path = self.audio_dir.join(format!("{hash}.meta.json"));
+        if let Ok(raw) = fs::read_to_string(&meta_path) {
+            if let Ok(meta) = serde_json::from_str::<AudioCacheMeta>(&raw) {
+                let _ = fs::remove_file(self.audio_dir.join(format!("{hash}{}", meta.ext)));
+            }
+        }
+        for ext in [".webm", ".m4a", ".ogg", ".mp3", ".flac", ".wav", ".part"] {
+            let _ = fs::remove_file(self.audio_dir.join(format!("{hash}{ext}")));
+        }
+        let _ = fs::remove_file(&meta_path);
+        let mut g = self.hot.lock();
+        if let Some(prev) = g.0.pop(cache_key) {
+            g.1 = g.1.saturating_sub(prev.bytes.len() as u64);
+        }
     }
 
     pub fn put_audio_buffer(

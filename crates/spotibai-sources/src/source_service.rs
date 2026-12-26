@@ -438,7 +438,12 @@ impl SourceService {
 
         let resolved = match track.source {
             SearchSource::Soundcloud => {
-                let target = track.uri.as_deref().unwrap_or(&track.identifier);
+                let target = track
+                    .uri
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&track.identifier);
                 if force_yt_dlp {
                     self.yt_dlp.extract_audio_stream(target, prefer).await?
                 } else {
@@ -470,7 +475,14 @@ impl SourceService {
             }
             _ => {
                 let vid = YoutubeProvider::extract_video_id(&track.identifier)
-                    .or_else(|| track.uri.as_deref().and_then(YoutubeProvider::extract_video_id))
+                    .or_else(|| {
+                        track
+                            .uri
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .and_then(YoutubeProvider::extract_video_id)
+                    })
                     .ok_or_else(|| SourceError::NoStream(format!("Cannot parse video ID from {}", track.identifier)))?;
                 let watch_url = format!("https://www.youtube.com/watch?v={vid}");
                 if force_yt_dlp {

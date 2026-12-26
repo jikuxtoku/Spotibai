@@ -149,4 +149,23 @@ mod tests {
         let theme = build_theme_from_palette(raw, Some(true));
         assert!(theme.contrast_ratio >= 7.0);
     }
+
+    #[test]
+    fn track_deserializes_playlist_track_extra_fields_and_defaults() {
+        let raw = serde_json::json!({
+            "entryId": "pl-entry-123",
+            "position": 4,
+            "addedAt": "2026-12-26T00:00:00Z",
+            "identifier": "yt:dQw4w9WgXcQ",
+            "title": "Never Gonna Give You Up",
+            "author": "Rick Astley",
+            "source": "ytmusic"
+        });
+        let track: Track = serde_json::from_value(raw).expect("PlaylistTrack JSON must deserialize into Track");
+        assert_eq!(track.identifier, "yt:dQw4w9WgXcQ");
+        assert_eq!(track.encoded, "");
+        assert_eq!(track.duration_ms, 0.0);
+        assert_eq!(track.uri, None);
+        assert_eq!(track.artwork_url, None);
+    }
 }
