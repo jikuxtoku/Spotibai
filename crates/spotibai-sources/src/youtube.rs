@@ -501,7 +501,10 @@ impl YoutubeProvider {
                 return Ok(tracks);
             }
         }
-        // Fallback: HTML scrape `ytInitialData`
+        // Fallback: HTML scrape `ytInitialData` (only against real YouTube, not mock api_base)
+        if !self.api_base.contains("youtube.com") {
+            return Ok(Vec::new());
+        }
         let fallback_q = if is_music { format!("{query} official audio") } else { query.to_string() };
         self.search_html_fallback(&fallback_q, source, limit).await
     }
@@ -512,7 +515,7 @@ impl YoutubeProvider {
         music: bool,
         limit: usize,
     ) -> SourceResult<Vec<Track>> {
-        let (host, client_name, client_ver, client_hdr, params_opt) = if music {
+        let (host, client_name, client_ver, client_hdr, params_opt) = if music && self.api_base.contains("youtube.com") {
             ("https://music.youtube.com", "WEB_REMIX", "1.20250219.01.00", "67", Some("EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D"))
         } else {
             (self.api_base.as_str(), "WEB", "2.20250219.01.00", "1", None)
@@ -587,7 +590,8 @@ impl YoutubeProvider {
     }
 
     pub async fn fetch_related_tracks(&self, video_id: &str, limit: usize) -> SourceResult<Vec<Track>> {
-        let raw_id = video_id.strip_prefix("yt:").unwrap_or(video_id);
+        let raw_id = Self::extract_video_id(video_id)
+            .unwrap_or_else(|| video_id.strip_prefix("yt:").unwrap_or(video_id).to_string());
         let body = serde_json::json!({
             "videoId": raw_id,
             "playlistId": format!("RD{raw_id}"),
@@ -600,7 +604,8 @@ impl YoutubeProvider {
                 }
             }
         });
-        let resp = self
+        let mut tracks = Vec::new();
+        if let Ok(resp) = self
             .http
             .post(format!("{}/youtubei/v1/next?prettyPrint=false", self.api_base))
             .header("Content-Type", "application/json")
@@ -608,14 +613,59 @@ impl YoutubeProvider {
             .timeout(Duration::from_millis(5500))
             .json(&body)
             .send()
-            .await?;
-        let json: serde_json::Value = resp.json().await?;
-        let mut tracks = Vec::new();
-        walk_video_renderers(&json, &mut tracks, limit + 4, SearchSource::Ytmusic, 0);
+            .await
+        {
+            if let Ok(json) = resp.json::<serde_json::Value>().await {
+                walk_video_renderers(&json, &mut tracks, limit + 8, SearchSource::Ytmusic, 0);
+                if tracks.is_empty() {
+                    walk_yt_music_songs(&json, &mut tracks, limit + 8, SearchSource::Ytmusic);
+                }
+            }
+        }
         tracks.retain(|t| {
             let tid = t.identifier.strip_prefix("yt:").unwrap_or(&t.identifier);
-            tid != raw_id && t.duration_ms > 0.0 && t.duration_ms <= 15.0 * 60.0 * 1000.0
+            tid != raw_id && (t.duration_ms <= 0.0 || t.duration_ms <= 15.0 * 60.0 * 1000.0)
         });
+
+        // Secondary fallback: YouTube Music WEB_REMIX RDAMVM radio when WEB next yields nothing
+        if tracks.is_empty() && self.api_base.contains("youtube.com") {
+            let remix_body = serde_json::json!({
+                "videoId": raw_id,
+                "playlistId": format!("RDAMVM{raw_id}"),
+                "context": {
+                    "client": {
+                        "clientName": "WEB_REMIX",
+                        "clientVersion": "1.20250219.01.00",
+                        "hl": "en",
+                        "gl": "US",
+                    }
+                }
+            });
+            if let Ok(resp) = self
+                .http
+                .post("https://music.youtube.com/youtubei/v1/next?prettyPrint=false")
+                .header("Content-Type", "application/json")
+                .header("Origin", "https://music.youtube.com")
+                .header("Referer", "https://music.youtube.com/")
+                .header("User-Agent", CHROME_UA)
+                .timeout(Duration::from_millis(5500))
+                .json(&remix_body)
+                .send()
+                .await
+            {
+                if let Ok(json) = resp.json::<serde_json::Value>().await {
+                    walk_video_renderers(&json, &mut tracks, limit + 8, SearchSource::Ytmusic, 0);
+                    if tracks.is_empty() {
+                        walk_yt_music_songs(&json, &mut tracks, limit + 8, SearchSource::Ytmusic);
+                    }
+                    tracks.retain(|t| {
+                        let tid = t.identifier.strip_prefix("yt:").unwrap_or(&t.identifier);
+                        tid != raw_id && (t.duration_ms <= 0.0 || t.duration_ms <= 15.0 * 60.0 * 1000.0)
+                    });
+                }
+            }
+        }
+
         tracks.truncate(limit);
         Ok(tracks)
     }

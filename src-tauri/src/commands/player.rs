@@ -397,9 +397,20 @@ pub async fn player_autoplay(
 ) -> Result<PlayerState, String> {
     let (mut p, q) = state.audio.snapshot_state();
     p.autoplay = payload.enabled;
+    state.audio.set_autoplay(payload.enabled);
     state.audio.sync_from_ui(p.clone(), q);
     emit_player(&app, &p);
     Ok(p)
+}
+
+#[tauri::command]
+pub async fn player_sync(
+    state: State<'_, AppState>,
+    player: PlayerState,
+    queue: QueueState,
+) -> Result<(), String> {
+    state.audio.sync_from_ui(player, queue);
+    Ok(())
 }
 
 #[tauri::command]

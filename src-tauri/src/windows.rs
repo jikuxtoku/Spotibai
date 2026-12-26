@@ -634,13 +634,8 @@ pub fn resume_main_webview_if_suspended(app: &AppHandle, state: &AppState) {
             let _ = spotibai_platform_win::webview2_suspend::resume_webview2(&controller);
         });
     }
-    state.audio.set_webview_suspended(false);
+    let was_dirty = state.audio.set_webview_suspended(false);
     state.main_reconcile_dirty.store(false, Ordering::Release);
-    let (player, queue) = state.audio.snapshot_state();
-    let _ = app.emit_to(
-        "main",
-        "audio:background-reconcile",
-        serde_json::json!({ "player": player, "queue": queue }),
-    );
+    let _ = was_dirty;
     state.emit_efficiency_snapshot(app);
 }

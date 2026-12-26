@@ -180,6 +180,7 @@ pub async fn profiles_delete(
         .await
         .map_err(|e| e.to_string())??;
     if deleted_was_active {
+        state.audio.set_autoplay(preferences.autoplay_enabled);
         let use_glass = preferences.theme.is_glass()
             && !preferences.performance_mode
             && !state.efficiency_state.read().active;
@@ -217,6 +218,7 @@ pub async fn profiles_switch(
     })
     .await
     .map_err(|e| e.to_string())??;
+    state.audio.set_autoplay(preferences.autoplay_enabled);
     let use_glass = preferences.theme.is_glass()
         && !preferences.performance_mode
         && !state.efficiency_state.read().active;

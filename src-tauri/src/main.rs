@@ -128,6 +128,7 @@ fn main() {
     audio.set_loudness_config(initial_prefs.loudness_normalization, initial_prefs.loudness_mode);
     audio.set_speed_fx(initial_prefs.speed_fx.clone());
     audio.set_pause_on_device_change(initial_prefs.pause_on_device_change);
+    audio.set_autoplay(initial_prefs.autoplay_enabled);
 
     let smtc = SmtcController::new();
     let hotkeys = HotkeyManager::new();
@@ -266,6 +267,7 @@ fn main() {
             commands::player::player_loop,
             commands::player::player_shuffle,
             commands::player::player_autoplay,
+            commands::player::player_sync,
             commands::player::player_eq,
             commands::player::player_eq_presets_get,
             commands::player::player_eq_presets_create,

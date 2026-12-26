@@ -32,6 +32,7 @@ pub async fn prefs_set(
         st.audio.set_speed_fx(next.speed_fx.clone());
         st.audio
             .set_pause_on_device_change(next.pause_on_device_change);
+        st.audio.set_autoplay(next.autoplay_enabled);
         st.sources
             .media_cache
             .set_max_cache_gb(next.max_cache_size_gb);

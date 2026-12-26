@@ -275,6 +275,14 @@ class KaijinSocketManager {
       case 'diagnostics:unsubscribe':
         void invoke('diagnostics_set_subscribed', { subscribed: false }).catch(() => undefined);
         return true;
+      case 'player:sync':
+        if (payload?.player && payload?.queue) {
+          void invoke('player_sync', {
+            player: payload.player,
+            queue: payload.queue,
+          }).catch(() => undefined);
+        }
+        return true;
       default:
         return true;
     }

@@ -1,7 +1,8 @@
 use std::collections::HashSet;
 use chrono::Utc;
 use spotibai_core::{
-    sanitize_artist_name, sanitize_daily_mix_subtitle, BecauseYouListened, DailyMix,
+    get_equivalent_track_ids, is_legacy_bare_youtube_id, sanitize_artist_name,
+    sanitize_daily_mix_subtitle, sanitize_track_title, BecauseYouListened, DailyMix,
     DiscoveryHomeResponse, SearchSource, Track,
 };
 use spotibai_db::{DailyMixRepo, DismissedRepo, FavoritesRepo, HistoryRepo};
@@ -175,41 +176,96 @@ impl DiscoveryService {
         exclude_ids: &[String],
         limit: usize,
     ) -> SourceResult<Vec<Track>> {
-        let mut excluded: HashSet<String> = exclude_ids.iter().cloned().collect();
-        excluded.insert(track.identifier.clone());
+        let cap = limit.clamp(1, 15);
+        let insert_equiv = |set: &mut HashSet<String>, id: &str| {
+            for eq in get_equivalent_track_ids(id) {
+                set.insert(eq);
+            }
+            set.insert(id.to_string());
+        };
+
+        let mut hard_excluded = HashSet::new();
+        insert_equiv(&mut hard_excluded, &track.identifier);
         for d in self.dismissed_repo.list_set().unwrap_or_default() {
-            excluded.insert(d);
-        }
-        for h in self.history_repo.get_recent_identifiers(35).unwrap_or_default() {
-            excluded.insert(h);
+            insert_equiv(&mut hard_excluded, &d);
         }
 
-        let mut candidates = if track.identifier.starts_with("yt:") || track.identifier.len() == 11 {
+        let mut queue_excluded = hard_excluded.clone();
+        for id in exclude_ids {
+            insert_equiv(&mut queue_excluded, id);
+        }
+
+        let mut strict_excluded = queue_excluded.clone();
+        for h in self.history_repo.get_recent_identifiers(35).unwrap_or_default() {
+            insert_equiv(&mut strict_excluded, &h);
+        }
+
+        let filter_candidates = |items: &[Track], excluded: &HashSet<String>| -> Vec<Track> {
+            let mut seen = HashSet::new();
+            items
+                .iter()
+                .filter(|t| {
+                    let is_excluded = get_equivalent_track_ids(&t.identifier)
+                        .iter()
+                        .any(|eq| excluded.contains(eq))
+                        || excluded.contains(&t.identifier);
+                    !is_excluded
+                        && (t.duration_ms <= 0.0 || t.duration_ms <= 15.0 * 60.0 * 1000.0)
+                        && seen.insert(t.identifier.clone())
+                })
+                .take(cap)
+                .cloned()
+                .collect()
+        };
+
+        let mut candidates = if track.identifier.starts_with("yt:")
+            || is_legacy_bare_youtube_id(&track.identifier)
+        {
             self.youtube
-                .fetch_related_tracks(&track.identifier, limit + 6)
+                .fetch_related_tracks(&track.identifier, cap + 10)
                 .await
                 .unwrap_or_default()
         } else {
             Vec::new()
         };
 
-        if candidates.is_empty() {
-            let query = format!("{} mix", sanitize_artist_name(&track.author));
-            candidates = self
-                .youtube
-                .search(&query, SearchSource::Ytmusic, limit + 6)
-                .await
-                .unwrap_or_default();
+        let mut out = filter_candidates(&candidates, &strict_excluded);
+        if out.is_empty() {
+            let clean_author = sanitize_artist_name(&track.author);
+            let clean_title = sanitize_track_title(&track.title, Some(&track.author));
+            let query = if clean_author != "Unknown Artist" && !clean_author.is_empty() {
+                if !clean_title.is_empty() {
+                    format!("{clean_author} {clean_title}")
+                } else {
+                    format!("{clean_author} mix")
+                }
+            } else {
+                clean_title.clone()
+            };
+            if !query.trim().is_empty() {
+                let fallback = self
+                    .youtube
+                    .search(&query, SearchSource::Ytmusic, cap + 10)
+                    .await
+                    .unwrap_or_default();
+                let mut seen_cand: HashSet<String> =
+                    candidates.iter().map(|t| t.identifier.clone()).collect();
+                for t in fallback {
+                    if seen_cand.insert(t.identifier.clone()) {
+                        candidates.push(t);
+                    }
+                }
+            }
+            out = filter_candidates(&candidates, &strict_excluded);
         }
 
-        let out: Vec<Track> = candidates
-            .into_iter()
-            .filter(|t| {
-                !excluded.contains(&t.identifier)
-                    && (t.duration_ms <= 0.0 || t.duration_ms <= 15.0 * 60.0 * 1000.0)
-            })
-            .take(limit.clamp(1, 15))
-            .collect();
+        // Progressive relaxation so autoplay stays continuous even when recent history overlaps
+        if out.is_empty() {
+            out = filter_candidates(&candidates, &queue_excluded);
+        }
+        if out.is_empty() {
+            out = filter_candidates(&candidates, &hard_excluded);
+        }
         Ok(out)
     }
 
@@ -217,5 +273,114 @@ impl DiscoveryService {
         self.dismissed_repo.dismiss(track_identifier)?;
         self.daily_mix_repo.clear_for_profile()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use spotibai_db::Database;
+
+    async fn spawn_mock_yt_next_server(related_id: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let _ = sock.read(&mut buf).await;
+                    let body = serde_json::json!({
+                        "contents": {
+                            "twoColumnWatchNextResults": {
+                                "secondaryResults": {
+                                    "secondaryResults": {
+                                        "results": [{
+                                            "compactVideoRenderer": {
+                                                "videoId": related_id,
+                                                "title": { "simpleText": "Next Autoplay Song" },
+                                                "shortBylineText": { "runs": [{ "text": "Related Artist" }] },
+                                                "lengthText": { "simpleText": "3:15" }
+                                            }
+                                        }]
+                                    }
+                                }
+                            }
+                        }
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+        format!("http://127.0.0.1:{}", addr.port())
+    }
+
+    #[tokio::test]
+    async fn get_related_tracks_relaxes_recent_history_before_returning_empty() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("spotibai.db");
+        let (db, _) = Database::open(&db_path, "C:/Music").unwrap();
+        let history_repo = HistoryRepo::new(db.clone());
+        let favorites_repo = FavoritesRepo::new(db.clone());
+        let dismissed_repo = DismissedRepo::new(db.clone());
+        let daily_mix_repo = DailyMixRepo::new(db.clone());
+
+        let api_base = spawn_mock_yt_next_server("REL12345678").await;
+        let youtube = YoutubeProvider::new(reqwest::Client::new(), tmp.path().to_path_buf())
+            .with_api_base(api_base);
+        let svc = DiscoveryService::new(
+            history_repo.clone(),
+            favorites_repo,
+            dismissed_repo.clone(),
+            daily_mix_repo,
+            youtube,
+        );
+
+        let seed = Track {
+            queue_item_id: None,
+            encoded: String::new(),
+            identifier: "yt:SEED1234567".into(),
+            title: "Seed Song".into(),
+            author: "Seed Artist".into(),
+            duration_ms: 180_000.0,
+            is_stream: false,
+            is_seekable: true,
+            uri: Some("https://www.youtube.com/watch?v=SEED1234567".into()),
+            artwork_url: None,
+            source: SearchSource::Ytmusic,
+            isrc: None,
+            album: None,
+            artist_browse_id: None,
+            local_path: None,
+            requester: None,
+            loudness_db: None,
+            replay_gain_db: None,
+        };
+        let related_played = Track {
+            identifier: "yt:REL12345678".into(),
+            title: "Next Autoplay Song".into(),
+            author: "Related Artist".into(),
+            uri: Some("https://www.youtube.com/watch?v=REL12345678".into()),
+            ..seed.clone()
+        };
+        history_repo.record_play(None, &related_played, "re-zero-local").unwrap();
+
+        let res = svc.get_related_tracks(&seed, &[], 6).await.unwrap();
+        assert_eq!(res.len(), 1, "must relax recent history instead of returning empty");
+        assert_eq!(res[0].identifier, "yt:REL12345678");
+
+        // Dismissed tracks must still remain strictly excluded even after relaxation
+        dismissed_repo.dismiss("yt:REL12345678").unwrap();
+        let res_dismissed = svc.get_related_tracks(&seed, &[], 6).await.unwrap();
+        assert!(res_dismissed.is_empty());
     }
 }

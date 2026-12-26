@@ -49,6 +49,8 @@ pub struct ReorderPlaylistTracksRequest {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlayPlaylistRequest {
+    pub mode: Option<String>,
+    pub shuffle: Option<bool>,
     pub start_index: Option<usize>,
 }
 
@@ -62,7 +64,8 @@ pub struct ImportPlaylistRequest {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RelatedTracksRequest {
-    pub seed_track: Track,
+    #[serde(alias = "seedTrack")]
+    pub track: Track,
     pub exclude_ids: Option<Vec<String>>,
     pub limit: Option<usize>,
 }
@@ -358,22 +361,43 @@ pub async fn playlists_play(
         if tracks.is_empty() {
             return Err("Playlist is empty".into());
         }
-        let start_idx = payload
+        if payload.as_ref().and_then(|p| p.shuffle).unwrap_or(false) {
+            let mut seed = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(1) as u64;
+            let n = tracks.len();
+            for i in (1..n).rev() {
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                let j = (seed as usize) % (i + 1);
+                tracks.swap(i, j);
+            }
+        }
+        let is_append = payload
             .as_ref()
-            .and_then(|p| p.start_index)
-            .unwrap_or(0)
-            .min(tracks.len() - 1);
-        let prev: Vec<Track> = tracks.drain(0..start_idx).collect();
-        let current = tracks.remove(0);
+            .and_then(|p| p.mode.as_deref())
+            .is_some_and(|m| m.eq_ignore_ascii_case("append"));
         let (mut p, mut q) = st.audio.snapshot_state();
-        p.current_track = Some(current.clone());
-        p.position_ms = 0.0;
-        p.status = PlaybackStatus::Buffering;
-        q.current = Some(current);
-        q.upcoming = tracks;
-        q.previous = prev;
-        q.total_duration_ms = q.upcoming.iter().map(|t| t.duration_ms).sum();
-        p.queue_length = q.upcoming.len();
+        if is_append && q.current.is_some() {
+            q.upcoming.extend(tracks);
+            q.total_duration_ms = q.upcoming.iter().map(|t| t.duration_ms).sum();
+            p.queue_length = q.upcoming.len();
+        } else {
+            let start_idx = payload
+                .as_ref()
+                .and_then(|p| p.start_index)
+                .unwrap_or(0)
+                .min(tracks.len() - 1);
+            let prev: Vec<Track> = tracks.drain(0..start_idx).collect();
+            let current = tracks.remove(0);
+            p.current_track = Some(current.clone());
+            p.position_ms = 0.0;
+            p.status = PlaybackStatus::Buffering;
+            q.current = Some(current);
+            q.upcoming = tracks;
+            q.previous = prev;
+            q.total_duration_ms = q.upcoming.iter().map(|t| t.duration_ms).sum();
+            p.queue_length = q.upcoming.len();
+        }
         st.audio.sync_from_ui(p.clone(), q.clone());
         Ok::<_, String>((p, q))
     })
@@ -504,7 +528,7 @@ pub async fn discovery_related(
     let items = state
         .sources
         .discovery
-        .get_related_tracks(&payload.seed_track, &exclude, payload.limit.unwrap_or(15))
+        .get_related_tracks(&payload.track, &exclude, payload.limit.unwrap_or(15))
         .await
         .map_err(|e| e.to_string())?;
     Ok(serde_json::json!({ "tracks": items }))
@@ -623,5 +647,41 @@ fn _parse_source(s: Option<&str>) -> SearchFilterSource {
         "spotify" => SearchFilterSource::Spotify,
         "local" => SearchFilterSource::Local,
         _ => SearchFilterSource::All,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn related_tracks_request_deserializes_track_and_legacy_alias() {
+        let track_json = serde_json::json!({
+            "encoded": "",
+            "identifier": "yt:dQw4w9WgXcQ",
+            "title": "Song",
+            "author": "Artist",
+            "durationMs": 213000,
+            "isStream": false,
+            "isSeekable": true,
+            "uri": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "artworkUrl": null,
+            "source": "ytmusic"
+        });
+        let modern: RelatedTracksRequest = serde_json::from_value(serde_json::json!({
+            "track": track_json.clone(),
+            "excludeIds": ["yt:abc12345678"],
+            "limit": 6
+        }))
+        .expect("modern 'track' payload must deserialize");
+        assert_eq!(modern.track.identifier, "yt:dQw4w9WgXcQ");
+        assert_eq!(modern.exclude_ids.as_deref(), Some(&["yt:abc12345678".to_string()][..]));
+        assert_eq!(modern.limit, Some(6));
+
+        let legacy: RelatedTracksRequest = serde_json::from_value(serde_json::json!({
+            "seedTrack": track_json
+        }))
+        .expect("legacy 'seedTrack' alias must deserialize");
+        assert_eq!(legacy.track.identifier, "yt:dQw4w9WgXcQ");
     }
 }

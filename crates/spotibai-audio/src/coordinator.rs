@@ -13,7 +13,7 @@ use spotibai_core::{
 };
 use spotibai_db::{Database, HistoryRepo, SessionRepo};
 use spotibai_sources::{AudioPrefer, SourceService};
-use crate::decoder::{spawn_decoder, DeckDecoderHandle, DECK_RING_SAMPLES};
+use crate::decoder::{spawn_decoder_async, DeckDecoderHandle, DECK_RING_SAMPLES};
 use crate::dsp::{DspChain, PartitionedReverb, ReverbEngine, CANONICAL_SAMPLE_RATE};
 use crate::error::{AudioError, AudioResult};
 use crate::source_reader::{ArcBytesSource, BufferedFileSource, HttpRangeSource, OwnedTempFileSource};
@@ -74,6 +74,7 @@ struct SharedRenderState {
     deck_a_eof: AtomicBool,
     deck_b_ready: AtomicBool,
     ended_signal: AtomicBool,
+    ended_latched: AtomicBool,
     prebuffer_signal: AtomicBool,
     // Low-frequency parameter update channel (consumed via try_lock ONLY on render thread — never blocks!)
     params_dirty: AtomicBool,
@@ -97,6 +98,7 @@ impl Default for SharedRenderState {
             deck_a_eof: AtomicBool::new(false),
             deck_b_ready: AtomicBool::new(false),
             ended_signal: AtomicBool::new(false),
+            ended_latched: AtomicBool::new(false),
             prebuffer_signal: AtomicBool::new(false),
             params_dirty: AtomicBool::new(false),
             params_box: Mutex::new(RenderParamsSnapshot::default()),
@@ -121,6 +123,7 @@ pub struct AudioEngineEvent {
 
 pub type AudioEventCallback = Arc<dyn Fn(AudioEngineEvent) + Send + Sync>;
 pub type ReconcileCallback = Arc<dyn Fn(PlayerState, QueueState) + Send + Sync>;
+pub type PlaybackStateCallback = Arc<dyn Fn(PlayerState, f32) + Send + Sync>;
 
 /// Native 48 kHz dual-deck WASAPI audio coordinator with:
 /// - 15 s prebuffering & 0–12 s equal-power crossfade / `< 10 ms` gapless handoff
@@ -138,6 +141,7 @@ pub struct PlaybackCoordinator {
     event_cb: Arc<RwLock<Option<AudioEventCallback>>>,
     device_cb: Arc<RwLock<Option<Arc<dyn Fn(Vec<AudioOutputDeviceInfo>) + Send + Sync>>>>,
     reconcile_cb: Arc<RwLock<Option<ReconcileCallback>>>,
+    state_cb: Arc<RwLock<Option<PlaybackStateCallback>>>,
     pub webview_suspended: Arc<AtomicBool>,
     pub background_dirty: Arc<AtomicBool>,
 }
@@ -151,6 +155,7 @@ struct CoordinatorInner {
     deck_b: Option<DeckDecoderHandle>,
     active_track_key: Option<String>,
     standby_track_key: Option<String>,
+    standby_autoplay_track: Option<Track>,
     active_codec: Option<String>,
     active_sample_rate: u32,
     paused_at: Option<Instant>,
@@ -172,6 +177,7 @@ impl PlaybackCoordinator {
             deck_b: None,
             active_track_key: None,
             standby_track_key: None,
+            standby_autoplay_track: None,
             active_codec: None,
             active_sample_rate: CANONICAL_SAMPLE_RATE,
             paused_at: None,
@@ -190,6 +196,7 @@ impl PlaybackCoordinator {
             event_cb: Arc::new(RwLock::new(None)),
             device_cb: Arc::new(RwLock::new(None)),
             reconcile_cb: Arc::new(RwLock::new(None)),
+            state_cb: Arc::new(RwLock::new(None)),
             webview_suspended: Arc::new(AtomicBool::new(false)),
             background_dirty: Arc::new(AtomicBool::new(false)),
         };
@@ -209,14 +216,32 @@ impl PlaybackCoordinator {
         *self.reconcile_cb.write() = Some(cb);
     }
 
-    pub fn set_webview_suspended(&self, suspended: bool) {
+    pub fn set_state_change_callback(&self, cb: PlaybackStateCallback) {
+        *self.state_cb.write() = Some(cb);
+    }
+
+    fn notify_state_change(&self) {
+        let cb_opt = self.state_cb.read().clone();
+        let Some(cb) = cb_opt else { return };
+        let (p, _) = self.snapshot_state();
+        let speed = effective_varispeed(&self.params_cache.read());
+        cb(p, speed);
+    }
+
+    pub fn set_webview_suspended(&self, suspended: bool) -> bool {
         let prev = self.webview_suspended.swap(suspended, Ordering::AcqRel);
         if prev && !suspended && self.background_dirty.swap(false, Ordering::AcqRel) {
             let (p, q) = self.snapshot_state();
             if let Some(cb) = self.reconcile_cb.read().clone() {
                 cb(p, q);
             }
+            return true;
         }
+        false
+    }
+
+    pub fn set_autoplay(&self, enabled: bool) {
+        self.inner.lock().player_state.autoplay = enabled;
     }
 
     pub fn snapshot_state(&self) -> (PlayerState, QueueState) {
@@ -227,9 +252,77 @@ impl PlaybackCoordinator {
     }
 
     pub fn sync_from_ui(&self, player: PlayerState, queue: QueueState) {
-        let mut g = self.inner.lock();
-        g.player_state = player;
-        g.queue_state = queue;
+        let notify = {
+            let mut g = self.inner.lock();
+            let same_track = g
+                .player_state
+                .current_track
+                .as_ref()
+                .map(|t| t.identifier.as_str())
+                == player.current_track.as_ref().map(|t| t.identifier.as_str());
+            let prev_id = g
+                .player_state
+                .current_track
+                .as_ref()
+                .map(|t| t.identifier.clone());
+            let prev_status = g.player_state.status;
+            let prev_album = g
+                .player_state
+                .current_track
+                .as_ref()
+                .and_then(|t| t.album.clone());
+            let prev_art = g
+                .player_state
+                .current_track
+                .as_ref()
+                .and_then(|t| t.artwork_url.clone());
+
+            let native_playing = self.shared.is_playing.load(Ordering::Relaxed);
+            if native_playing && same_track {
+                // Keep Rust's authoritative live clock & playing flags while adopting queue/prefs metadata
+                let cur_pos = self.position_ms();
+                let cur_dur = self.duration_ms();
+                g.player_state.autoplay = player.autoplay;
+                g.player_state.loop_mode = player.loop_mode;
+                g.player_state.volume = player.volume;
+                g.player_state.filters = player.filters;
+                g.player_state.is_favorited = player.is_favorited;
+                g.player_state.queue_length = queue.upcoming.len();
+                g.player_state.state_version = player.state_version;
+                g.player_state.position_ms = cur_pos;
+                if cur_dur > 0.0 {
+                    g.player_state.duration_ms = cur_dur;
+                }
+                if let Some(ref ui_track) = player.current_track {
+                    g.player_state.current_track = Some(ui_track.clone());
+                }
+            } else {
+                g.player_state = player;
+                if native_playing {
+                    g.player_state.playing = true;
+                    g.player_state.paused = false;
+                    g.player_state.status = PlaybackStatus::Playing;
+                    g.player_state.position_ms = self.position_ms();
+                    let cur_dur = self.duration_ms();
+                    if cur_dur > 0.0 {
+                        g.player_state.duration_ms = cur_dur;
+                    }
+                }
+            }
+            g.queue_state = queue;
+            if g.queue_state.upcoming.is_empty() {
+                // Keep standby_autoplay_track only if no explicit upcoming queue arrived
+            } else {
+                g.standby_autoplay_track = None;
+            }
+            prev_id != g.player_state.current_track.as_ref().map(|t| t.identifier.clone())
+                || prev_status != g.player_state.status
+                || prev_album != g.player_state.current_track.as_ref().and_then(|t| t.album.clone())
+                || prev_art != g.player_state.current_track.as_ref().and_then(|t| t.artwork_url.clone())
+        };
+        if notify {
+            self.notify_state_change();
+        }
     }
 
     pub fn enumerate_devices(&self) -> Vec<AudioOutputDeviceInfo> {
@@ -330,6 +423,7 @@ impl PlaybackCoordinator {
 
     pub fn set_filter_presets(&self, presets: Vec<AudioFilterPreset>) {
         self.push_params(|p| p.active_filters = presets);
+        self.notify_state_change();
     }
 
     pub fn set_speed_fx(&self, fx: SpeedFxPrefs) {
@@ -344,6 +438,7 @@ impl PlaybackCoordinator {
             *self.shared.reverb_swap_box.lock() = Some(ReverbSwapCommand::TakeOut);
         }
         self.push_params(|p| p.speed_fx = fx);
+        self.notify_state_change();
     }
 
     pub fn set_crossfade(&self, enabled: bool, duration_sec: f32) {
@@ -417,30 +512,59 @@ impl PlaybackCoordinator {
             g.paused_at = if start_paused { Some(Instant::now()) } else { None };
             (sid, g.deck_a.take(), g.deck_b.take())
         };
-        if let Some(mut a) = old_a { a.cancel(); }
-        if let Some(mut b) = old_b { b.cancel(); }
+        if let Some(mut a) = old_a { a.cancel_async().await; }
+        if let Some(mut b) = old_b { b.cancel_async().await; }
 
         self.shared.deck_b_ready.store(false, Ordering::Release);
         self.shared.crossfade_active.store(false, Ordering::Release);
         self.shared.ended_signal.store(false, Ordering::Release);
+        self.shared.ended_latched.store(false, Ordering::Release);
         self.shared.prebuffer_signal.store(false, Ordering::Release);
+        self.inner.lock().standby_autoplay_track = None;
 
-        let (source, mime_hint, ext_hint, resolved_loudness, codec_label) =
-            self.open_track_media_source(&track, false).await?;
+        let cache_key = format!("{}::opus", track.identifier);
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let (source, mime_hint, ext_hint, resolved_loudness, codec_label, from_disk_cache) =
+            self.open_track_media_source(&track, false, false, cancel_flag.clone()).await?;
 
         let (producer, consumer) = RingBuffer::<f32>::new(DECK_RING_SAMPLES);
-        let (handle, info) = spawn_decoder(
-            source,
-            mime_hint.as_deref(),
-            ext_hint.as_deref(),
-            start_pos_ms,
-            producer,
-        )?;
+        let (handle, info, effective_codec_label, effective_resolved_loudness, final_consumer) =
+            match spawn_decoder_async(
+                source,
+                mime_hint,
+                ext_hint,
+                start_pos_ms,
+                producer,
+                cancel_flag,
+            )
+            .await
+            {
+                Ok((h, info)) => (h, info, codec_label, resolved_loudness, consumer),
+                Err(first_err) if from_disk_cache => {
+                    self.sources.media_cache.remove_disk_audio(&cache_key);
+                    let retry_cancel = Arc::new(AtomicBool::new(false));
+                    let (source2, mime2, ext2, loud2, codec2, _) =
+                        self.open_track_media_source(&track, false, true, retry_cancel.clone()).await?;
+                    let (prod2, cons2) = RingBuffer::<f32>::new(DECK_RING_SAMPLES);
+                    let (h2, info2) = spawn_decoder_async(
+                        source2,
+                        mime2,
+                        ext2,
+                        start_pos_ms,
+                        prod2,
+                        retry_cancel,
+                    )
+                    .await
+                    .map_err(|_| first_err)?;
+                    (h2, info2, codec2, loud2, cons2)
+                }
+                Err(e) => return Err(e),
+            };
 
         // Check superseded session
         if self.inner.lock().session_id != sid {
             let mut h = handle;
-            h.cancel();
+            h.cancel_async().await;
             return Ok(sid);
         }
 
@@ -454,10 +578,10 @@ impl PlaybackCoordinator {
             .played_frames
             .store((start_pos_ms * CANONICAL_SAMPLE_RATE as u64) / 1000, Ordering::Relaxed);
         self.shared.deck_a_eof.store(false, Ordering::Relaxed);
-        *self.shared.deck_swap_box.lock() = Some(consumer);
+        *self.shared.deck_swap_box.lock() = Some(final_consumer);
         self.shared.clear_ring.store(false, Ordering::Relaxed);
 
-        let effective_loudness = loudness_db.or(resolved_loudness.map(|v| v as f32));
+        let effective_loudness = loudness_db.or(effective_resolved_loudness.map(|v| v as f32));
         self.push_params(|p| {
             p.active_loudness_db = effective_loudness;
             p.paused = start_paused;
@@ -467,7 +591,7 @@ impl PlaybackCoordinator {
         {
             let mut g = self.inner.lock();
             g.deck_a = Some(handle);
-            g.active_codec = Some(codec_label);
+            g.active_codec = Some(effective_codec_label.clone());
             g.active_sample_rate = info.sample_rate;
             let ev = if start_paused {
                 PlayerMachineEvent::LoadPausedAt {
@@ -488,6 +612,15 @@ impl PlaybackCoordinator {
                     PlayerMachineEvent::Playing { session_id: sid },
                 );
             }
+            g.player_state.current_track = Some(track.clone());
+            g.player_state.status = g.machine.status;
+            g.player_state.playing = !start_paused;
+            g.player_state.paused = start_paused;
+            g.player_state.buffering = false;
+            g.player_state.position_ms = start_pos_ms as f64;
+            g.player_state.duration_ms = dur_ms as f64;
+            g.player_state.stream_codec = Some(effective_codec_label);
+            g.queue_state.current = Some(track.clone());
             let g_ref = &mut *g;
             if let Some(prev_commit) = g_ref.tracker.start_session(track, &g_ref.machine) {
                 let _ = HistoryRepo::new(self.db.clone()).commit_listening_session(&prev_commit);
@@ -495,6 +628,7 @@ impl PlaybackCoordinator {
         }
 
         self.ensure_wasapi_started()?;
+        self.notify_state_change();
         Ok(sid)
     }
 
@@ -504,10 +638,35 @@ impl PlaybackCoordinator {
         track_key: String,
         loudness_db: Option<f32>,
     ) -> AudioResult<()> {
-        let (source, mime_hint, ext_hint, resolved_loudness, _) =
-            self.open_track_media_source(&track, false).await?;
+        let cache_key = format!("{}::opus", track.identifier);
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let (source, mime_hint, ext_hint, resolved_loudness, _, from_disk_cache) =
+            self.open_track_media_source(&track, false, false, cancel_flag.clone()).await?;
         let (producer, consumer) = RingBuffer::<f32>::new(DECK_RING_SAMPLES);
-        let (handle, _) = spawn_decoder(source, mime_hint.as_deref(), ext_hint.as_deref(), 0, producer)?;
+        let (handle, final_resolved_loudness, final_consumer) = match spawn_decoder_async(
+            source,
+            mime_hint,
+            ext_hint,
+            0,
+            producer,
+            cancel_flag,
+        )
+        .await
+        {
+            Ok((h, _)) => (h, resolved_loudness, consumer),
+            Err(first_err) if from_disk_cache => {
+                self.sources.media_cache.remove_disk_audio(&cache_key);
+                let retry_cancel = Arc::new(AtomicBool::new(false));
+                let (s2, m2, e2, l2, _, _) =
+                    self.open_track_media_source(&track, false, true, retry_cancel.clone()).await?;
+                let (p2, c2) = RingBuffer::<f32>::new(DECK_RING_SAMPLES);
+                let (h2, _) = spawn_decoder_async(s2, m2, e2, 0, p2, retry_cancel)
+                    .await
+                    .map_err(|_| first_err)?;
+                (h2, l2, c2)
+            }
+            Err(e) => return Err(e),
+        };
 
         let old_b = {
             let mut g = self.inner.lock();
@@ -516,11 +675,11 @@ impl PlaybackCoordinator {
             g.standby_track_key = Some(track_key);
             prev
         };
-        if let Some(mut b) = old_b { b.cancel(); }
+        if let Some(mut b) = old_b { b.cancel_async().await; }
 
-        *self.shared.standby_swap_box.lock() = Some(consumer);
+        *self.shared.standby_swap_box.lock() = Some(final_consumer);
         self.shared.deck_b_ready.store(true, Ordering::Release);
-        self.push_params(|p| p.standby_loudness_db = loudness_db.or(resolved_loudness.map(|v| v as f32)));
+        self.push_params(|p| p.standby_loudness_db = loudness_db.or(final_resolved_loudness.map(|v| v as f32)));
         Ok(())
     }
 
@@ -528,18 +687,30 @@ impl PlaybackCoordinator {
         &self,
         track: &Track,
         force_yt_dlp: bool,
-    ) -> AudioResult<(Box<dyn symphonia::core::io::MediaSource>, Option<String>, Option<String>, Option<f64>, String)> {
+        skip_disk_cache: bool,
+        cancel: Arc<AtomicBool>,
+    ) -> AudioResult<(Box<dyn symphonia::core::io::MediaSource>, Option<String>, Option<String>, Option<f64>, String, bool)> {
         let cache_key = format!("{}::opus", track.identifier);
         // 1. Hot RAM seek cache (instant < 0.2 ms)
-        if let Some((bytes, mime, codec)) = self.sources.media_cache.get_hot(&cache_key) {
-            let ext = mime_to_ext(&mime).to_string();
-            return Ok((Box::new(ArcBytesSource::new(bytes)), Some(mime), Some(ext), track.loudness_db, codec.unwrap_or_else(|| "opus".into())));
-        }
-        // 2. SSD disk cache (64 KiB BufReader — never maps large audio into host Working Set)
-        if let Some((path, mime, codec)) = self.sources.media_cache.get_disk_audio(&cache_key) {
-            let src = BufferedFileSource::open(&path)?;
-            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("webm").to_string();
-            return Ok((Box::new(src), Some(mime), Some(ext.clone()), track.loudness_db, codec.unwrap_or(ext)));
+        if !skip_disk_cache {
+            if let Some((bytes, mime, codec)) = self.sources.media_cache.get_hot(&cache_key) {
+                if !bytes.is_empty() {
+                    let ext = mime_to_ext(&mime).to_string();
+                    return Ok((Box::new(ArcBytesSource::new(bytes)), Some(mime), Some(ext), track.loudness_db, codec.unwrap_or_else(|| "opus".into()), true));
+                }
+            }
+            // 2. SSD disk cache (64 KiB BufReader — never maps large audio into host Working Set)
+            if let Some((path, mime, codec)) = self.sources.media_cache.get_disk_audio(&cache_key) {
+                match BufferedFileSource::open(&path) {
+                    Ok(src) => {
+                        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("webm").to_string();
+                        return Ok((Box::new(src), Some(mime), Some(ext.clone()), track.loudness_db, codec.unwrap_or(ext), true));
+                    }
+                    Err(_) => {
+                        self.sources.media_cache.remove_disk_audio(&cache_key);
+                    }
+                }
+            }
         }
         // 3. Remote / Local resolution
         let stream = self.sources.resolve_stream(track, AudioPrefer::Opus, false, force_yt_dlp).await?;
@@ -547,17 +718,17 @@ impl PlaybackCoordinator {
             let path = std::path::PathBuf::from(&stream.url);
             let src = BufferedFileSource::open(&path)?;
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("flac").to_string();
-            return Ok((Box::new(src), Some(stream.mime_type), Some(ext), stream.loudness_db, stream.codec));
+            return Ok((Box::new(src), Some(stream.mime_type), Some(ext), stream.loudness_db, stream.codec, false));
         }
         if stream.is_hls {
             let asset = Arc::new(self.sources.hls.assemble(&stream.url).await?);
             match asset.as_ref() {
                 spotibai_sources::AssembledHlsAsset::Memory(bytes) => {
-                    return Ok((Box::new(ArcBytesSource::new(bytes.clone())), Some("audio/mp4".into()), Some("m4a".into()), stream.loudness_db, stream.codec));
+                    return Ok((Box::new(ArcBytesSource::new(bytes.clone())), Some("audio/mp4".into()), Some("m4a".into()), stream.loudness_db, stream.codec, false));
                 }
                 spotibai_sources::AssembledHlsAsset::TempFile(path) => {
                     let src = OwnedTempFileSource::open(path, asset.clone())?;
-                    return Ok((Box::new(src), Some("audio/mp4".into()), Some("m4a".into()), stream.loudness_db, stream.codec));
+                    return Ok((Box::new(src), Some("audio/mp4".into()), Some("m4a".into()), stream.loudness_db, stream.codec, false));
                 }
             }
         }
@@ -571,8 +742,9 @@ impl PlaybackCoordinator {
             stream.url,
             stream.headers,
             stream.content_length,
+            cancel,
         );
-        Ok((Box::new(src), Some(stream.mime_type), Some(ext), stream.loudness_db, stream.codec))
+        Ok((Box::new(src), Some(stream.mime_type), Some(ext), stream.loudness_db, stream.codec, false))
     }
 
     pub fn pause(&self) {
@@ -581,10 +753,16 @@ impl PlaybackCoordinator {
         let mut g = self.inner.lock();
         g.paused_at = Some(Instant::now());
         g.machine = spotibai_core::transition_player_machine(&g.machine, PlayerMachineEvent::Pause { session_id: None });
+        g.player_state.status = g.machine.status;
+        g.player_state.playing = false;
+        g.player_state.paused = true;
+        g.player_state.buffering = false;
         let g_ref = &mut *g;
         if let Some(commit) = g_ref.tracker.on_state_change(&g_ref.machine) {
             let _ = HistoryRepo::new(self.db.clone()).commit_listening_session(&commit);
         }
+        drop(g);
+        self.notify_state_change();
     }
 
     pub fn resume(&self) -> AudioResult<()> {
@@ -594,8 +772,14 @@ impl PlaybackCoordinator {
         let mut g = self.inner.lock();
         g.paused_at = None;
         g.machine = spotibai_core::transition_player_machine(&g.machine, PlayerMachineEvent::Resume { session_id: None });
+        g.player_state.status = g.machine.status;
+        g.player_state.playing = true;
+        g.player_state.paused = false;
+        g.player_state.buffering = false;
         let g_ref = &mut *g;
         let _ = g_ref.tracker.on_state_change(&g_ref.machine);
+        drop(g);
+        self.notify_state_change();
         Ok(())
     }
 
@@ -603,6 +787,8 @@ impl PlaybackCoordinator {
         self.shared.is_playing.store(false, Ordering::Release);
         self.shared.deck_b_ready.store(false, Ordering::Release);
         self.shared.crossfade_active.store(false, Ordering::Release);
+        self.shared.ended_signal.store(false, Ordering::Release);
+        self.shared.ended_latched.store(false, Ordering::Release);
         self.shared.played_frames.store(0, Ordering::Relaxed);
         self.shared.duration_ms.store(0, Ordering::Relaxed);
         self.shared.clear_ring.store(true, Ordering::Release);
@@ -611,8 +797,17 @@ impl PlaybackCoordinator {
             g.session_id += 1;
             g.active_track_key = None;
             g.standby_track_key = None;
+            g.standby_autoplay_track = None;
             g.paused_at = Some(Instant::now());
             g.machine = spotibai_core::transition_player_machine(&g.machine, PlayerMachineEvent::Stop);
+            g.player_state.status = PlaybackStatus::Idle;
+            g.player_state.playing = false;
+            g.player_state.paused = false;
+            g.player_state.buffering = false;
+            g.player_state.current_track = None;
+            g.player_state.position_ms = 0.0;
+            g.player_state.duration_ms = 0.0;
+            g.queue_state.current = None;
             (g.deck_a.take(), g.deck_b.take(), g.tracker.flush(true))
         };
         if let Some(mut a) = old_a { a.cancel(); }
@@ -620,23 +815,30 @@ impl PlaybackCoordinator {
         if let Some(c) = commit {
             let _ = HistoryRepo::new(self.db.clone()).commit_listening_session(&c);
         }
+        self.notify_state_change();
     }
 
     pub fn seek(&self, position_ms: f64) {
         let dur = self.duration_ms();
         let clamped = if dur > 0.0 { position_ms.clamp(0.0, dur) } else { position_ms.max(0.0) } as u64;
+        self.shared.ended_latched.store(false, Ordering::Release);
+        self.shared.ended_signal.store(false, Ordering::Release);
         self.shared.played_frames.store((clamped * CANONICAL_SAMPLE_RATE as u64) / 1000, Ordering::Relaxed);
         self.shared.clear_ring.store(true, Ordering::Release);
         self.push_params(|p| p.seek_declick = true);
-        let mut g = self.inner.lock();
-        if let Some(ref deck_a) = g.deck_a {
-            deck_a.request_seek(clamped);
+        {
+            let mut g = self.inner.lock();
+            if let Some(ref deck_a) = g.deck_a {
+                deck_a.request_seek(clamped);
+            }
+            g.machine = spotibai_core::transition_player_machine(
+                &g.machine,
+                PlayerMachineEvent::Seek { position_ms: clamped as f64, session_id: None },
+            );
+            g.player_state.position_ms = clamped as f64;
+            g.tracker.on_seek();
         }
-        g.machine = spotibai_core::transition_player_machine(
-            &g.machine,
-            PlayerMachineEvent::Seek { position_ms: clamped as f64, session_id: None },
-        );
-        g.tracker.on_seek();
+        self.notify_state_change();
     }
 
     pub async fn audio_meta(&self, track: &Track) -> AudioResult<AudioStreamMeta> {
@@ -711,13 +913,62 @@ impl PlaybackCoordinator {
             if dur > 3000 && pos + PREBUFFER_TRIGGER_MS >= dur {
                 if !this.shared.prebuffer_signal.swap(true, Ordering::AcqRel) {
                     if this.webview_suspended.load(Ordering::Acquire) {
-                        // Autonomous prebuffer when UI is suspended
-                        let next_t = this.inner.lock().queue_state.upcoming.first().cloned();
-                        if let Some(nt) = next_t {
+                        // Autonomous prebuffer when UI is suspended (upcoming / loop-track / loop-queue / autoplay)
+                        let (prebuf_target, autoplay_seed, exclude_ids, sid_cap) = {
+                            let g = this.inner.lock();
+                            let cur = g.queue_state.current.clone().or_else(|| g.player_state.current_track.clone());
+                            if g.player_state.loop_mode == spotibai_core::LoopMode::Track {
+                                (cur, None, Vec::new(), g.session_id)
+                            } else if let Some(nt) = g.queue_state.upcoming.first().cloned() {
+                                (Some(nt), None, Vec::new(), g.session_id)
+                            } else if g.player_state.loop_mode == spotibai_core::LoopMode::Queue {
+                                let mut order: Vec<Track> = Vec::new();
+                                if let Some(c) = cur {
+                                    order.push(c);
+                                }
+                                order.extend(g.queue_state.previous.iter().take(50).cloned());
+                                order.reverse();
+                                (order.into_iter().next(), None, Vec::new(), g.session_id)
+                            } else if g.player_state.autoplay {
+                                let mut excl = Vec::new();
+                                if let Some(ref s) = cur {
+                                    excl.push(s.identifier.clone());
+                                }
+                                for p in g.queue_state.previous.iter().take(30) {
+                                    excl.push(p.identifier.clone());
+                                }
+                                (None, cur, excl, g.session_id)
+                            } else {
+                                (None, None, Vec::new(), g.session_id)
+                            }
+                        };
+                        if let Some(nt) = prebuf_target {
                             let key = nt.queue_item_id.clone().unwrap_or_else(|| nt.identifier.clone());
                             let tc = this.clone();
                             tokio::spawn(async move {
                                 let _ = tc.prebuffer_next(nt, key, None).await;
+                            });
+                        } else if let Some(seed) = autoplay_seed {
+                            let tc = this.clone();
+                            tokio::spawn(async move {
+                                if let Ok(related) = tc.sources.discovery.get_related_tracks(&seed, &exclude_ids, 6).await {
+                                    if let Some(mut nt) = related.into_iter().next() {
+                                        if tc.inner.lock().session_id != sid_cap {
+                                            return;
+                                        }
+                                        if !tc.inner.lock().queue_state.upcoming.is_empty() {
+                                            return;
+                                        }
+                                        let key = nt.queue_item_id.clone().unwrap_or_else(|| {
+                                            format!("ap-{sid_cap}-{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0))
+                                        });
+                                        nt.queue_item_id = Some(key.clone());
+                                        tc.inner.lock().standby_autoplay_track = Some(nt.clone());
+                                        if tc.prebuffer_next(nt, key, None).await.is_err() {
+                                            tc.inner.lock().standby_autoplay_track = None;
+                                        }
+                                    }
+                                }
                             });
                         }
                     } else {
@@ -769,22 +1020,55 @@ impl PlaybackCoordinator {
                         .store(d.control.eof.load(Ordering::Relaxed), Ordering::Relaxed);
                 });
                 this.shared.prebuffer_signal.store(false, Ordering::Release);
-                if this.webview_suspended.load(Ordering::Acquire) && !g.queue_state.upcoming.is_empty() {
-                    let t = g.queue_state.upcoming.remove(0);
-                    if let Some(cur) = g.queue_state.current.take() {
-                        g.queue_state.previous.insert(0, cur);
-                        g.queue_state.previous.truncate(50);
+                if this.webview_suspended.load(Ordering::Acquire) {
+                    let next_opt = if g.player_state.loop_mode == spotibai_core::LoopMode::Track {
+                        g.queue_state.current.clone().or_else(|| g.player_state.current_track.clone())
+                    } else if !g.queue_state.upcoming.is_empty() {
+                        Some(g.queue_state.upcoming.remove(0))
+                    } else if g.player_state.loop_mode == spotibai_core::LoopMode::Queue {
+                        let mut order = Vec::new();
+                        if let Some(cur) = g.queue_state.current.take() {
+                            order.push(cur);
+                        }
+                        order.extend(g.queue_state.previous.drain(..));
+                        order.reverse();
+                        let first = if order.is_empty() { None } else { Some(order.remove(0)) };
+                        g.queue_state.upcoming = order;
+                        first
+                    } else {
+                        g.standby_autoplay_track.take()
+                    };
+                    if let Some(t) = next_opt {
+                        if g.player_state.loop_mode != spotibai_core::LoopMode::Track
+                            && g.player_state.loop_mode != spotibai_core::LoopMode::Queue
+                        {
+                            if let Some(cur) = g.queue_state.current.take() {
+                                g.queue_state.previous.insert(0, cur);
+                                g.queue_state.previous.truncate(50);
+                            }
+                        }
+                        g.queue_state.current = Some(t.clone());
+                        g.queue_state.total_duration_ms = g.queue_state.upcoming.iter().map(|x| x.duration_ms).sum();
+                        g.player_state.current_track = Some(t);
+                        g.player_state.queue_length = g.queue_state.upcoming.len();
+                        g.player_state.position_ms = 0.0;
+                        g.player_state.duration_ms = new_dur as f64;
+                        g.player_state.status = PlaybackStatus::Playing;
+                        g.player_state.playing = true;
+                        g.player_state.paused = false;
+                        g.queue_state.state_version += 1;
+                        g.player_state.state_version += 1;
+                        this.background_dirty.store(true, Ordering::Release);
                     }
-                    g.queue_state.current = Some(t.clone());
-                    g.player_state.current_track = Some(t);
-                    g.queue_state.state_version += 1;
-                    g.player_state.state_version += 1;
-                    this.background_dirty.store(true, Ordering::Release);
                 }
+                this.shared.ended_latched.store(false, Ordering::Release);
                 next_key
             };
             if let Some(k) = promoted_key {
-                if !this.webview_suspended.load(Ordering::Acquire) {
+                if this.webview_suspended.load(Ordering::Acquire) {
+                    this.persist_current_session();
+                    this.notify_state_change();
+                } else {
                     this.emit_event(AudioEngineEvent {
                         kind: "crossfade-promoted".into(),
                         track_key: Some(k),
@@ -852,53 +1136,129 @@ impl PlaybackCoordinator {
         }
     }
 
+    fn persist_current_session(&self) {
+        let session_repo = SessionRepo::new(self.db.clone());
+        let (p, q) = self.snapshot_state();
+        let _ = session_repo.save(&spotibai_core::PlaybackSession {
+            current_track: p.current_track,
+            position_ms: p.position_ms,
+            upcoming: q.upcoming,
+            previous: q.previous,
+            loop_mode: p.loop_mode,
+            autoplay: p.autoplay,
+            volume: p.volume,
+            eq_preset: p.filters.eq_preset,
+            eq_bands: p.filters.eq_bands,
+            active_filters: p.filters.active_presets,
+            speed_fx: self.params_cache.read().speed_fx.clone(),
+            updated_at: chrono::Utc::now().to_rfc3339(),
+        });
+    }
+
     async fn autonomous_advance_queue(&self) {
-        let next_track = {
+        let (immediate_next, autoplay_seed, exclude_ids, sid_cap) = {
             let mut g = self.inner.lock();
-            if g.queue_state.upcoming.is_empty() {
-                if g.player_state.loop_mode == spotibai_core::LoopMode::Queue && !g.queue_state.previous.is_empty() {
-                    let mut rev = g.queue_state.previous.clone();
-                    rev.reverse();
-                    let first = rev.remove(0);
-                    g.queue_state.previous.clear();
-                    g.queue_state.upcoming = rev;
-                    Some(first)
-                } else {
-                    None
-                }
-            } else {
+            if g.player_state.loop_mode == spotibai_core::LoopMode::Track {
+                let cur = g.queue_state.current.clone().or_else(|| g.player_state.current_track.clone());
+                (cur, None, Vec::new(), g.session_id)
+            } else if !g.queue_state.upcoming.is_empty() {
                 let t = g.queue_state.upcoming.remove(0);
                 if let Some(cur) = g.queue_state.current.take() {
                     g.queue_state.previous.insert(0, cur);
                     g.queue_state.previous.truncate(50);
                 }
                 g.queue_state.current = Some(t.clone());
+                g.queue_state.total_duration_ms = g.queue_state.upcoming.iter().map(|x| x.duration_ms).sum();
                 g.player_state.current_track = Some(t.clone());
+                g.player_state.queue_length = g.queue_state.upcoming.len();
+                g.queue_state.state_version += 1;
+                g.player_state.state_version += 1;
+                (Some(t), None, Vec::new(), g.session_id)
+            } else if g.player_state.loop_mode == spotibai_core::LoopMode::Queue
+                && (!g.queue_state.previous.is_empty() || g.queue_state.current.is_some())
+            {
+                let mut rev = Vec::new();
+                if let Some(cur) = g.queue_state.current.take() {
+                    rev.push(cur);
+                }
+                rev.extend(g.queue_state.previous.drain(..));
+                rev.reverse();
+                let first = rev.remove(0);
+                g.queue_state.current = Some(first.clone());
+                g.queue_state.upcoming = rev;
+                g.queue_state.total_duration_ms = g.queue_state.upcoming.iter().map(|x| x.duration_ms).sum();
+                g.player_state.current_track = Some(first.clone());
+                g.player_state.queue_length = g.queue_state.upcoming.len();
+                g.queue_state.state_version += 1;
+                g.player_state.state_version += 1;
+                (Some(first), None, Vec::new(), g.session_id)
+            } else if g.player_state.autoplay {
+                let seed = g
+                    .queue_state
+                    .current
+                    .clone()
+                    .or_else(|| g.player_state.current_track.clone())
+                    .or_else(|| g.queue_state.previous.first().cloned());
+                let mut excl = Vec::new();
+                if let Some(ref s) = seed {
+                    excl.push(s.identifier.clone());
+                }
+                for p in g.queue_state.previous.iter().take(30) {
+                    excl.push(p.identifier.clone());
+                }
+                (None, seed, excl, g.session_id)
+            } else {
+                (None, None, Vec::new(), g.session_id)
+            }
+        };
+
+        let next_track = if immediate_next.is_some() {
+            immediate_next
+        } else if let Some(seed) = autoplay_seed {
+            let related = self
+                .sources
+                .discovery
+                .get_related_tracks(&seed, &exclude_ids, 6)
+                .await
+                .unwrap_or_default();
+            if let Some(mut t) = related.into_iter().next() {
+                let mut g = self.inner.lock();
+                if g.session_id != sid_cap {
+                    return;
+                }
+                if t.queue_item_id.is_none() {
+                    t.queue_item_id = Some(format!(
+                        "ap-{sid_cap}-{}",
+                        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+                    ));
+                }
+                if let Some(cur) = g.queue_state.current.take() {
+                    g.queue_state.previous.insert(0, cur);
+                    g.queue_state.previous.truncate(50);
+                }
+                g.queue_state.current = Some(t.clone());
+                g.queue_state.upcoming.clear();
+                g.queue_state.total_duration_ms = 0.0;
+                g.player_state.current_track = Some(t.clone());
+                g.player_state.queue_length = 0;
                 g.queue_state.state_version += 1;
                 g.player_state.state_version += 1;
                 Some(t)
+            } else {
+                None
             }
+        } else {
+            None
         };
+
         if let Some(t) = next_track {
             let key = t.queue_item_id.clone().unwrap_or_else(|| t.identifier.clone());
             if self.load_and_play(t, key, None, false, 0).await.is_ok() {
                 self.background_dirty.store(true, Ordering::Release);
-                let session_repo = SessionRepo::new(self.db.clone());
-                let (p, q) = self.snapshot_state();
-                let _ = session_repo.save(&spotibai_core::PlaybackSession {
-                    current_track: p.current_track,
-                    position_ms: p.position_ms,
-                    upcoming: q.upcoming,
-                    previous: q.previous,
-                    loop_mode: p.loop_mode,
-                    autoplay: p.autoplay,
-                    volume: p.volume,
-                    eq_preset: p.filters.eq_preset,
-                    eq_bands: p.filters.eq_bands,
-                    active_filters: p.filters.active_presets,
-                    speed_fx: self.params_cache.read().speed_fx.clone(),
-                    updated_at: chrono::Utc::now().to_rfc3339(),
-                });
+                self.persist_current_session();
+            } else {
+                self.stop();
+                self.background_dirty.store(true, Ordering::Release);
             }
         } else {
             self.stop();
@@ -1073,6 +1433,7 @@ fn make_render_callback(
                 prev_r = 0.0;
                 shared.crossfade_active.store(false, Ordering::Release);
                 shared.deck_b_ready.store(false, Ordering::Release);
+                shared.ended_latched.store(false, Ordering::Release);
                 shared.played_frames.store(0, Ordering::Relaxed);
                 shared.promote_standby.store(true, Ordering::Release);
                 if let Some(ref mut next_a) = ring_a {
@@ -1082,7 +1443,8 @@ fn make_render_callback(
                         out[wn..].fill(0.0);
                     }
                 }
-            } else {
+            } else if !shared.ended_latched.swap(true, Ordering::AcqRel) {
+                shared.is_playing.store(false, Ordering::Release);
                 shared.ended_signal.store(true, Ordering::Release);
             }
         }
@@ -1138,6 +1500,7 @@ fn make_render_callback(
             prev_r = 0.0;
             shared.crossfade_active.store(false, Ordering::Release);
             shared.deck_b_ready.store(false, Ordering::Release);
+            shared.ended_latched.store(false, Ordering::Release);
             shared.played_frames.store(0, Ordering::Relaxed);
             shared.promote_standby.store(true, Ordering::Release);
         }
@@ -1157,4 +1520,134 @@ fn effective_varispeed(params: &RenderParamsSnapshot) -> f32 {
         }
     }
     params.speed_fx.speed.clamp(0.5, 2.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[test]
+    fn eof_signal_latches_once_and_stops_playback() {
+        let shared = Arc::new(SharedRenderState::default());
+        let (_prod, cons) = RingBuffer::<f32>::new(64);
+        *shared.deck_swap_box.lock() = Some(cons);
+        shared.deck_a_eof.store(true, Ordering::Release);
+        shared.is_playing.store(true, Ordering::Release);
+
+        let mut cb = make_render_callback(shared.clone(), RenderParamsSnapshot::default());
+        let mut out = vec![0.0f32; 256];
+        let mut ended_count = 0usize;
+        for _ in 0..20 {
+            cb(&mut out);
+            if shared.ended_signal.swap(false, Ordering::AcqRel) {
+                ended_count += 1;
+            }
+        }
+        assert_eq!(ended_count, 1, "EOF must fire exactly once without spamming");
+        assert!(shared.ended_latched.load(Ordering::Acquire));
+        assert!(!shared.is_playing.load(Ordering::Acquire));
+
+        // Clearing latch (as load_and_play / seek does) re-arms EOF detection
+        shared.ended_latched.store(false, Ordering::Release);
+        shared.is_playing.store(true, Ordering::Release);
+        cb(&mut out);
+        assert!(shared.ended_signal.swap(false, Ordering::AcqRel));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn autonomous_advance_queue_uses_autoplay_when_upcoming_empty() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { break };
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let _ = sock.read(&mut buf).await;
+                    let body = serde_json::json!({
+                        "contents": {
+                            "twoColumnWatchNextResults": {
+                                "secondaryResults": {
+                                    "secondaryResults": {
+                                        "results": [{
+                                            "compactVideoRenderer": {
+                                                "videoId": "NEXT9999999",
+                                                "title": { "simpleText": "Autoplay Next" },
+                                                "shortBylineText": { "runs": [{ "text": "Artist B" }] },
+                                                "lengthText": { "simpleText": "2:30" }
+                                            }
+                                        }]
+                                    }
+                                }
+                            }
+                        }
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("spotibai.db");
+        let (db, _) = Database::open(&db_path, tmp.path().to_str().unwrap()).unwrap();
+        let mut sources = SourceService::new(
+            db.clone(),
+            tmp.path().to_path_buf(),
+            tmp.path().to_path_buf(),
+            None,
+            Some(1),
+        );
+        let api_base = format!("http://127.0.0.1:{}", addr.port());
+        let yt = spotibai_sources::YoutubeProvider::new(reqwest::Client::new(), tmp.path().to_path_buf())
+            .with_api_base(api_base);
+        sources.discovery = spotibai_sources::DiscoveryService::new(
+            spotibai_db::HistoryRepo::new(db.clone()),
+            spotibai_db::FavoritesRepo::new(db.clone()),
+            spotibai_db::DismissedRepo::new(db.clone()),
+            spotibai_db::DailyMixRepo::new(db.clone()),
+            yt,
+        );
+        let coord = PlaybackCoordinator::new(tokio::runtime::Handle::current(), db, sources);
+        let seed = Track {
+            queue_item_id: Some("seed-q".into()),
+            encoded: String::new(),
+            identifier: "yt:SEED1111111".into(),
+            title: "Seed Track".into(),
+            author: "Artist A".into(),
+            duration_ms: 150_000.0,
+            is_stream: false,
+            is_seekable: true,
+            uri: Some("https://www.youtube.com/watch?v=SEED1111111".into()),
+            artwork_url: None,
+            source: spotibai_core::SearchSource::Ytmusic,
+            isrc: None,
+            album: None,
+            artist_browse_id: None,
+            local_path: None,
+            requester: None,
+            loudness_db: None,
+            replay_gain_db: None,
+        };
+        let mut p = spotibai_core::create_empty_player_state();
+        p.current_track = Some(seed.clone());
+        p.autoplay = true;
+        let mut q = spotibai_core::create_empty_queue_state();
+        q.current = Some(seed);
+        coord.sync_from_ui(p, q);
+
+        // Even though mock track NEXT9999999 isn't resolvable to real audio offline,
+        // verify autonomous_advance_queue fetches it via autoplay and pushes the seed into `previous`.
+        coord.autonomous_advance_queue().await;
+        let (_p_after, q_after) = coord.snapshot_state();
+        assert_eq!(q_after.previous.first().map(|t| t.identifier.as_str()), Some("yt:SEED1111111"));
+    }
 }
