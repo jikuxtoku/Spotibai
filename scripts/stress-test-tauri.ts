@@ -165,6 +165,9 @@ async function main(): Promise<void> {
     const navLabels = ['Home', 'Search', 'Library', 'Settings'];
 
     const includeMini = !process.argv.includes('--no-mini');
+    const explicitMiniToggles = process.argv.find((a) => a.startsWith('--mini-toggles='))
+      ? parseArgInt('mini-toggles', 50)
+      : 0;
     for (let c = 1; c <= totalCycles; c++) {
       await page.evaluate(
         async ({ label, vol }) => {
@@ -180,7 +183,7 @@ async function main(): Promise<void> {
         { label: navLabels[c % navLabels.length]!, vol: c },
       );
 
-      if (includeMini && c % 25 === 0) {
+      if (includeMini && explicitMiniToggles === 0 && c % 25 === 0) {
         // Exercise mini-player open/close lifecycle with realistic settle window
         await page.evaluate(async () => {
           await window.reZero?.windowControls?.setMiniMode?.(true).catch(() => undefined);
@@ -193,6 +196,49 @@ async function main(): Promise<void> {
       if (c % sampleEvery === 0) {
         samples.push(await collect(c));
       }
+    }
+
+    let miniReport: Record<string, unknown> | null = null;
+    if (explicitMiniToggles > 0) {
+      console.log(`\n--- MiniPlayer ${explicitMiniToggles}x Toggle Stress ---`);
+      await cdp.send('HeapProfiler.collectGarbage').catch(() => undefined);
+      await new Promise((r) => setTimeout(r, 500));
+      const m0 = samplePrivateWsAndHandles(hostPid);
+      console.log(
+        `  [mini  0] totalPrivate=${m0.totalPrivateMb.toFixed(2)} MB | host=${m0.hostPrivateMb.toFixed(2)} MB | handles=${m0.handles}`,
+      );
+      for (let m = 1; m <= explicitMiniToggles; m++) {
+        await page.evaluate(async () => {
+          await window.reZero?.windowControls?.setMiniMode?.(true).catch(() => undefined);
+          await new Promise((r) => setTimeout(r, 220));
+          await window.reZero?.windowControls?.setMiniMode?.(false).catch(() => undefined);
+          await new Promise((r) => setTimeout(r, 140));
+        });
+        if (m % 10 === 0 || m === explicitMiniToggles) {
+          await cdp.send('HeapProfiler.collectGarbage').catch(() => undefined);
+          const cur = samplePrivateWsAndHandles(hostPid);
+          console.log(
+            `  [mini ${String(m).padStart(2, ' ')}] totalPrivate=${cur.totalPrivateMb.toFixed(2)} MB | host=${cur.hostPrivateMb.toFixed(2)} MB | handles=${cur.handles}`,
+          );
+        }
+      }
+      await new Promise((r) => setTimeout(r, 800));
+      await cdp.send('HeapProfiler.collectGarbage').catch(() => undefined);
+      const m1 = samplePrivateWsAndHandles(hostPid);
+      const miniWsDelta = Math.round((m1.totalPrivateMb - m0.totalPrivateMb) * 100) / 100;
+      const miniHandleDelta = m1.handles - m0.handles;
+      miniReport = {
+        toggles: explicitMiniToggles,
+        beforeMb: m0.totalPrivateMb,
+        afterMb: m1.totalPrivateMb,
+        deltaMb: miniWsDelta,
+        beforeHandles: m0.handles,
+        afterHandles: m1.handles,
+        deltaHandles: miniHandleDelta,
+      };
+      console.log(
+        `  MiniPlayer ${explicitMiniToggles}x Delta: ${miniWsDelta >= 0 ? '+' : ''}${miniWsDelta.toFixed(2)} MB | handles ${miniHandleDelta >= 0 ? '+' : ''}${miniHandleDelta}`,
+      );
     }
 
     const first = samples[0]!;
@@ -222,6 +268,9 @@ async function main(): Promise<void> {
     console.log(`Handle Delta:           ${handleDelta >= 0 ? '+' : ''}${handleDelta}`);
     console.log(`DOM Node Delta:         ${last.domCount - first.domCount >= 0 ? '+' : ''}${last.domCount - first.domCount} (${first.domCount} -> ${last.domCount})`);
     console.log(`Leaked yt-dlp.exe:      ${last.ytDlp}`);
+    if (miniReport) {
+      console.log(`MiniPlayer Stress JSON: ${JSON.stringify(miniReport)}`);
+    }
     console.log('\nPer-role breakdown (cycle 0 -> final):');
     for (const role of allRoles) {
       const a = r0.get(role) ?? { mb: 0, handles: 0, count: 0 };

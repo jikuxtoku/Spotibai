@@ -10,8 +10,9 @@ pub use hotkeys::{HotkeyManager, HotkeyRegisterResult};
 pub use paths::AppPaths;
 pub use power::{evaluate_efficiency, query_system_power};
 pub use process_metrics::{
-    current_process_metrics, set_current_thread_below_normal, trim_current_working_set,
-    trim_process_tree_working_set, ProcessMetrics,
+    collect_process_tree_metrics, current_process_metrics, set_current_thread_below_normal,
+    trim_current_working_set, trim_process_tree_working_set, trim_single_process_working_set,
+    ProcessMetrics, ProcessRoleMetrics, ProcessTreeMetrics,
 };
 pub use smtc::SmtcController;
 pub use window_win32::{

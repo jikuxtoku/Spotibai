@@ -1,0 +1,349 @@
+{
+  "label": "v220-baseline",
+  "mode": "realworld-4-scenario",
+  "timestamp": "2026-12-26T02:17:39.223Z",
+  "exePath": "C:\\Users\\JIN\\.gemini\\antigravity\\scratch\\Spotibai\\target\\release\\spotibai.exe",
+  "exeSizeMb": 21.42,
+  "enableSuspend": true,
+  "seedSummary": {
+    "tracksSeeded": 85,
+    "playingLocal": true,
+    "galleryImgsAttempted": 82
+  },
+  "scenarios": {
+    "s1_cold_launch": {
+      "launchToReadyMs": 828.3,
+      "hostPrivateWsMb": 6.36,
+      "hostCommitMb": 8.81,
+      "hostHandles": 398,
+      "webviewCount": 6,
+      "webviewPrivateWsMb": 120.79,
+      "totalPrivateWsMb": 127.14,
+      "totalWorkingMb": 405.42,
+      "totalCommitMb": 484.46,
+      "totalHandles": 3138,
+      "gpuPct": 0,
+      "gpuDedicatedMb": 92.93,
+      "gpuSharedMb": 3.21,
+      "ytDlpCount": 0,
+      "roles": [
+        {
+          "pid": 15044,
+          "role": "rust-host",
+          "privateWsMb": 6.36,
+          "commitMb": 8.81,
+          "workingSetMb": 40.49,
+          "handles": 398
+        },
+        {
+          "pid": 7460,
+          "role": "wv2-browser",
+          "privateWsMb": 22.59,
+          "commitMb": 28.52,
+          "workingSetMb": 101.5,
+          "handles": 1109
+        },
+        {
+          "pid": 4896,
+          "role": "crashpad-handler",
+          "privateWsMb": 1.61,
+          "commitMb": 2.65,
+          "workingSetMb": 10.04,
+          "handles": 150
+        },
+        {
+          "pid": 12796,
+          "role": "gpu-process",
+          "privateWsMb": 39.04,
+          "commitMb": 366.78,
+          "workingSetMb": 93.46,
+          "handles": 644
+        },
+        {
+          "pid": 10312,
+          "role": "utility:network.mojom.NetworkService",
+          "privateWsMb": 5.78,
+          "commitMb": 10.7,
+          "workingSetMb": 34.58,
+          "handles": 358
+        },
+        {
+          "pid": 10440,
+          "role": "utility:storage.mojom.StorageService",
+          "privateWsMb": 2.76,
+          "commitMb": 7.16,
+          "workingSetMb": 20.16,
+          "handles": 190
+        },
+        {
+          "pid": 11128,
+          "role": "renderer",
+          "privateWsMb": 49.02,
+          "commitMb": 59.84,
+          "workingSetMb": 105.18,
+          "handles": 289
+        }
+      ],
+      "cdp": {
+        "jsHeapUsedMb": 12.4,
+        "jsHeapTotalMb": 19.32,
+        "perfNodes": 354,
+        "layerCount": 0,
+        "compositingReasons": {},
+        "images": {
+          "domImgElements": 1,
+          "loadedImgElements": 1,
+          "uniqueLoadedUrls": 1,
+          "decodedRgbaMb": 1,
+          "over500PxUnique": 1,
+          "maxResDefaultCount": 0,
+          "dataUrlCount": 0,
+          "dataUrlKb": 0,
+          "domNodeCount": 225
+        }
+      }
+    },
+    "s2_active_browsing_playback": {
+      "hostPrivateWsMb": 10.21,
+      "hostCommitMb": 12.78,
+      "hostHandles": 578,
+      "webviewCount": 6,
+      "webviewPrivateWsMb": 191.12,
+      "totalPrivateWsMb": 201.33,
+      "totalWorkingMb": 522.24,
+      "totalCommitMb": 532.77,
+      "totalHandles": 3542,
+      "gpuPct": 0,
+      "gpuDedicatedMb": 264.6,
+      "gpuSharedMb": 26.05,
+      "ytDlpCount": 0,
+      "roles": [
+        {
+          "pid": 15044,
+          "role": "rust-host",
+          "privateWsMb": 10.21,
+          "commitMb": 12.78,
+          "workingSetMb": 49.39,
+          "handles": 578
+        },
+        {
+          "pid": 7460,
+          "role": "wv2-browser",
+          "privateWsMb": 24.95,
+          "commitMb": 32.86,
+          "workingSetMb": 113.5,
+          "handles": 1238
+        },
+        {
+          "pid": 4896,
+          "role": "crashpad-handler",
+          "privateWsMb": 1.61,
+          "commitMb": 2.65,
+          "workingSetMb": 10.04,
+          "handles": 150
+        },
+        {
+          "pid": 12796,
+          "role": "gpu-process",
+          "privateWsMb": 72.15,
+          "commitMb": 371.38,
+          "workingSetMb": 125.08,
+          "handles": 644
+        },
+        {
+          "pid": 10312,
+          "role": "utility:network.mojom.NetworkService",
+          "privateWsMb": 9.62,
+          "commitMb": 14.59,
+          "workingSetMb": 44.79,
+          "handles": 409
+        },
+        {
+          "pid": 10440,
+          "role": "utility:storage.mojom.StorageService",
+          "privateWsMb": 2.76,
+          "commitMb": 7.16,
+          "workingSetMb": 20.25,
+          "handles": 190
+        },
+        {
+          "pid": 11128,
+          "role": "renderer",
+          "privateWsMb": 80.04,
+          "commitMb": 91.34,
+          "workingSetMb": 159.21,
+          "handles": 333
+        }
+      ],
+      "cdp": {
+        "jsHeapUsedMb": 14.78,
+        "jsHeapTotalMb": 20.82,
+        "perfNodes": 1531,
+        "layerCount": 0,
+        "compositingReasons": {},
+        "images": {
+          "domImgElements": 84,
+          "loadedImgElements": 84,
+          "uniqueLoadedUrls": 84,
+          "decodedRgbaMb": 116.54,
+          "over500PxUnique": 80,
+          "maxResDefaultCount": 12,
+          "dataUrlCount": 0,
+          "dataUrlKb": 0,
+          "domNodeCount": 319
+        }
+      }
+    },
+    "s3_unfocused_occluded": {
+      "durationSec": 30,
+      "cpuAvgPct": 0.07,
+      "hostPrivateWsMb": 10.12,
+      "hostCommitMb": 12.59,
+      "hostHandles": 557,
+      "webviewCount": 6,
+      "webviewPrivateWsMb": 166.25,
+      "totalPrivateWsMb": 176.38,
+      "totalWorkingMb": 513.22,
+      "totalCommitMb": 666.13,
+      "totalHandles": 3660,
+      "gpuPct": 1.69,
+      "gpuDedicatedMb": 341.89,
+      "gpuSharedMb": 3.35,
+      "ytDlpCount": 0,
+      "roles": [
+        {
+          "pid": 15044,
+          "role": "rust-host",
+          "privateWsMb": 10.12,
+          "commitMb": 12.59,
+          "workingSetMb": 49.29,
+          "handles": 557
+        },
+        {
+          "pid": 7460,
+          "role": "wv2-browser",
+          "privateWsMb": 26.04,
+          "commitMb": 34.34,
+          "workingSetMb": 121.16,
+          "handles": 1333
+        },
+        {
+          "pid": 4896,
+          "role": "crashpad-handler",
+          "privateWsMb": 2.09,
+          "commitMb": 3.5,
+          "workingSetMb": 18.65,
+          "handles": 208
+        },
+        {
+          "pid": 12796,
+          "role": "gpu-process",
+          "privateWsMb": 70.1,
+          "commitMb": 527.69,
+          "workingSetMb": 123.08,
+          "handles": 646
+        },
+        {
+          "pid": 10312,
+          "role": "utility:network.mojom.NetworkService",
+          "privateWsMb": 9.12,
+          "commitMb": 14.05,
+          "workingSetMb": 44.42,
+          "handles": 402
+        },
+        {
+          "pid": 10440,
+          "role": "utility:storage.mojom.StorageService",
+          "privateWsMb": 2.76,
+          "commitMb": 7.16,
+          "workingSetMb": 20.25,
+          "handles": 190
+        },
+        {
+          "pid": 11128,
+          "role": "renderer",
+          "privateWsMb": 56.14,
+          "commitMb": 66.79,
+          "workingSetMb": 136.37,
+          "handles": 324
+        }
+      ]
+    },
+    "s4_minimized_playing": {
+      "durationSec": 30,
+      "cpuAvgPct": 0.02,
+      "hostPrivateWsMb": 2.01,
+      "hostCommitMb": 11.2,
+      "hostHandles": 544,
+      "webviewCount": 6,
+      "webviewPrivateWsMb": 19.08,
+      "totalPrivateWsMb": 21.09,
+      "totalWorkingMb": 36.77,
+      "totalCommitMb": 296.69,
+      "totalHandles": 3586,
+      "gpuPct": 0,
+      "gpuDedicatedMb": 94.81,
+      "gpuSharedMb": 2.91,
+      "ytDlpCount": 0,
+      "roles": [
+        {
+          "pid": 15044,
+          "role": "rust-host",
+          "privateWsMb": 2.01,
+          "commitMb": 11.2,
+          "workingSetMb": 3.39,
+          "handles": 544
+        },
+        {
+          "pid": 7460,
+          "role": "wv2-browser",
+          "privateWsMb": 1.75,
+          "commitMb": 32.4,
+          "workingSetMb": 4.39,
+          "handles": 1328
+        },
+        {
+          "pid": 4896,
+          "role": "crashpad-handler",
+          "privateWsMb": 0.09,
+          "commitMb": 3.2,
+          "workingSetMb": 0.24,
+          "handles": 182
+        },
+        {
+          "pid": 12796,
+          "role": "gpu-process",
+          "privateWsMb": 2.96,
+          "commitMb": 169.65,
+          "workingSetMb": 4.88,
+          "handles": 642
+        },
+        {
+          "pid": 10312,
+          "role": "utility:network.mojom.NetworkService",
+          "privateWsMb": 0.16,
+          "commitMb": 12.62,
+          "workingSetMb": 0.33,
+          "handles": 376
+        },
+        {
+          "pid": 10440,
+          "role": "utility:storage.mojom.StorageService",
+          "privateWsMb": 0.02,
+          "commitMb": 7.07,
+          "workingSetMb": 0.02,
+          "handles": 190
+        },
+        {
+          "pid": 11128,
+          "role": "renderer",
+          "privateWsMb": 14.11,
+          "commitMb": 60.55,
+          "workingSetMb": 23.52,
+          "handles": 324
+        }
+      ],
+      "trySuspendLog": []
+    }
+  }
+}

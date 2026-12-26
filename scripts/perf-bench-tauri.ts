@@ -35,6 +35,7 @@ interface RoleRow {
   privateWsMb: number;
   commitMb: number;
   workingSetMb: number;
+  handles: number;
 }
 
 interface TreeMetrics {
@@ -84,14 +85,17 @@ foreach ($gp in $procs) {
   $id = [int]$gp.Id
   $pf = $perf | Where-Object { [int]$_.IDProcess -eq $id } | Select-Object -First 1
   $cl = ($all | Where-Object { [int]$_.ProcessId -eq $id } | Select-Object -First 1).CommandLine
-  $role = if ($id -eq $hostPid) { 'rust-host' } elseif ($cl -match '--type=([^\\s]+)') { $Matches[1] } else { 'wv2-browser' }
+  $role = if ($id -eq $hostPid) { 'rust-host' } elseif ($cl -match '--type=([^\\s]+)') {
+    $t = $Matches[1]
+    if ($t -eq 'utility' -and $cl -match '--utility-sub-type=([^\\s]+)') { "utility:$($Matches[1])" } else { $t }
+  } else { 'wv2-browser' }
   $pws = if ($pf) { [double]$pf.WorkingSetPrivate / 1MB } else { 0.0 }
   $com = [double]$gp.PrivateMemorySize64 / 1MB
   $ws = [double]$gp.WorkingSet64 / 1MB
   $totPriv += $pws; $totCom += $com; $totWs += $ws; $totH += [int]$gp.HandleCount; $totCpu += [double]$gp.CPU
   if ($id -eq $hostPid) { $hostPriv = $pws; $hostCom = $com; $hostH = [int]$gp.HandleCount }
   else { $wvPriv += $pws; $wvCount++ }
-  $roles += [PSCustomObject]@{ pid=$id; role=$role; privateWsMb=[math]::Round($pws,2); commitMb=[math]::Round($com,2); workingSetMb=[math]::Round($ws,2) }
+  $roles += [PSCustomObject]@{ pid=$id; role=$role; privateWsMb=[math]::Round($pws,2); commitMb=[math]::Round($com,2); workingSetMb=[math]::Round($ws,2); handles=[int]$gp.HandleCount }
 }
 $yt = (Get-Process -Name 'yt-dlp' -ErrorAction SilentlyContinue | Measure-Object).Count
 $gpu = 0.0; $gpuDed = 0.0; $gpuShr = 0.0
@@ -236,18 +240,495 @@ function killProcessTree(pid?: number): void {
   spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
 }
 
+function generateBenchWav(filePath: string, durationSec = 90, sampleRate = 48000): void {
+  const numChannels = 2;
+  const bitsPerSample = 16;
+  const numSamples = durationSec * sampleRate;
+  const byteRate = sampleRate * numChannels * (bitsPerSample / 8);
+  const blockAlign = numChannels * (bitsPerSample / 8);
+  const dataSize = numSamples * blockAlign;
+  const buf = Buffer.alloc(44 + dataSize);
+  buf.write('RIFF', 0);
+  buf.writeUInt32LE(36 + dataSize, 4);
+  buf.write('WAVE', 8);
+  buf.write('fmt ', 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(numChannels, 22);
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(byteRate, 28);
+  buf.writeUInt16LE(blockAlign, 32);
+  buf.writeUInt16LE(bitsPerSample, 34);
+  buf.write('data', 36);
+  buf.writeUInt32LE(dataSize, 40);
+  // Very quiet 220 Hz tone so playback exercises full 48 kHz WASAPI + DSP path
+  for (let i = 0; i < numSamples; i++) {
+    const s = Math.round(Math.sin((2 * Math.PI * 220 * i) / sampleRate) * 400);
+    const off = 44 + i * 4;
+    buf.writeInt16LE(s, off);
+    buf.writeInt16LE(s, off + 2);
+  }
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, buf);
+}
+
+function setWindowState(hostPid: number, action: 'minimize' | 'hide' | 'restore'): void {
+  const cmd = action === 'minimize' ? 6 : action === 'hide' ? 0 : 9;
+  const ps = `
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class WinCtrl {
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+}
+"@
+$p = Get-Process -Id ${hostPid} -ErrorAction SilentlyContinue
+if ($p -and $p.MainWindowHandle -ne [IntPtr]::Zero) {
+  [WinCtrl]::ShowWindow($p.MainWindowHandle, ${cmd}) | Out-Null
+}
+`;
+  spawnSync('powershell.exe', ['-NoProfile', '-Command', ps], { stdio: 'ignore', windowsHide: true });
+}
+
+function spawnCoverWindow(durationMs: number): ChildProcess {
+  const ps = `
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$f = New-Object System.Windows.Forms.Form
+$f.Text = 'BenchCover'
+$f.FormBorderStyle = 'None'
+$f.WindowState = 'Maximized'
+$f.TopMost = $true
+$f.BackColor = [System.Drawing.Color]::FromArgb(20, 20, 24)
+$t = New-Object System.Windows.Forms.Timer
+$t.Interval = ${Math.max(1000, durationMs)}
+$t.Add_Tick({ $t.Stop(); $f.Close() })
+$f.Add_Shown({ $f.Activate(); $t.Start() })
+[void]$f.ShowDialog()
+`;
+  return spawn('powershell.exe', ['-NoProfile', '-STA', '-Command', ps], {
+    stdio: 'ignore',
+    windowsHide: false,
+  });
+}
+
+async function inspectCdpDomAndLayers(page: Page): Promise<Record<string, unknown>> {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Performance.enable');
+  const perfMetrics = (await cdp.send('Performance.getMetrics')).metrics;
+  const perfMap = Object.fromEntries(perfMetrics.map((x) => [x.name, x.value]));
+
+  const imgStats = await page.evaluate(() => {
+    const imgs = Array.from(document.querySelectorAll('img'));
+    const seen = new Set<string>();
+    let totalDecodedBytes = 0;
+    let over500Count = 0;
+    let dataUrlCount = 0;
+    let dataUrlChars = 0;
+    let loadedCount = 0;
+    let maxResCount = 0;
+    for (const img of imgs) {
+      const src = img.currentSrc || img.src || '';
+      if (src.startsWith('data:')) {
+        dataUrlCount++;
+        dataUrlChars += src.length;
+      }
+      if (src.includes('maxresdefault')) maxResCount++;
+      if (img.complete && img.naturalWidth > 0) {
+        loadedCount++;
+        if (!seen.has(src)) {
+          seen.add(src);
+          totalDecodedBytes += img.naturalWidth * img.naturalHeight * 4;
+          if (img.naturalWidth > 500 || img.naturalHeight > 500) over500Count++;
+        }
+      }
+    }
+    return {
+      domImgElements: imgs.length,
+      loadedImgElements: loadedCount,
+      uniqueLoadedUrls: seen.size,
+      decodedRgbaMb: Math.round((totalDecodedBytes / (1024 * 1024)) * 100) / 100,
+      over500PxUnique: over500Count,
+      maxResDefaultCount: maxResCount,
+      dataUrlCount,
+      dataUrlKb: Math.round((dataUrlChars / 1024) * 10) / 10,
+      domNodeCount: document.querySelectorAll('*').length,
+    };
+  });
+
+  // Collect LayerTree compositing reasons
+  const reasonCounts: Record<string, number> = {};
+  let layerCount = 0;
+  try {
+    await cdp.send('DOM.enable');
+    await cdp.send('LayerTree.enable');
+    const layerPromise = new Promise<Array<{ layerId: string; width: number; height: number }>>((resolve) => {
+      const timer = setTimeout(() => resolve([]), 1500);
+      cdp.once('LayerTree.layerTreeDidChange', (ev: { layers?: Array<{ layerId: string; width: number; height: number }> }) => {
+        clearTimeout(timer);
+        resolve(ev.layers ?? []);
+      });
+    });
+    await page.evaluate(() => document.body.getBoundingClientRect());
+    const layers = await layerPromise;
+    layerCount = layers.length;
+    for (const l of layers.slice(0, 60)) {
+      if (l.width <= 0 || l.height <= 0) continue;
+      try {
+        const res = await cdp.send('LayerTree.compositingReasons', { layerId: l.layerId });
+        for (const r of res.compositingReasons ?? []) {
+          reasonCounts[r] = (reasonCounts[r] ?? 0) + 1;
+        }
+      } catch {
+        // Layer may have vanished mid-inspection
+      }
+    }
+  } catch {
+    // LayerTree optional
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+
+  return {
+    jsHeapUsedMb: round((perfMap.JSHeapUsedSize ?? 0) / (1024 * 1024), 2),
+    jsHeapTotalMb: round((perfMap.JSHeapTotalSize ?? 0) / (1024 * 1024), 2),
+    perfNodes: Math.round(perfMap.Nodes ?? 0),
+    layerCount,
+    compositingReasons: reasonCounts,
+    images: imgStats,
+  };
+}
+
+function summarizeTree(m: TreeMetrics): Record<string, unknown> {
+  return {
+    hostPrivateWsMb: m.hostPrivateWsMb,
+    hostCommitMb: m.hostCommitMb,
+    hostHandles: m.hostHandles,
+    webviewCount: m.webviewCount,
+    webviewPrivateWsMb: m.webviewPrivateWsMb,
+    totalPrivateWsMb: m.totalPrivateWsMb,
+    totalWorkingMb: m.totalWorkingMb,
+    totalCommitMb: m.totalCommitMb,
+    totalHandles: m.totalHandles,
+    gpuPct: m.gpuPct,
+    gpuDedicatedMb: m.gpuDedicatedMb,
+    gpuSharedMb: m.gpuSharedMb,
+    ytDlpCount: m.ytDlpCount,
+    roles: m.roles,
+  };
+}
+
+function printScenarioLine(name: string, m: TreeMetrics): void {
+  console.log(
+    `  [${name.padEnd(24)}] PrivateWS=${m.totalPrivateWsMb.toFixed(2).padStart(6)} MB | TotalWS=${m.totalWorkingMb.toFixed(2).padStart(6)} MB | Commit=${m.totalCommitMb.toFixed(2).padStart(6)} MB | Host=${m.hostPrivateWsMb.toFixed(2).padStart(5)} MB | DedVRAM=${m.gpuDedicatedMb.toFixed(1).padStart(5)} MB | Handles=${m.totalHandles}`,
+  );
+}
+
+async function runRealWorldScenarios(
+  exePath: string,
+  label: string,
+  outPath: string,
+  enableSuspend: boolean,
+  occludeSec: number,
+  minimizeSec: number,
+): Promise<void> {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'spotibai-rw-bench-'));
+  const fileSizeMb = round(fs.statSync(exePath).size / (1024 * 1024), 2);
+  const wavPath = path.join(tempDir, 'music', 'bench-track.wav');
+  generateBenchWav(wavPath, 150, 48000);
+  console.log(`\n=== Spotibai 4-Scenario Real-World RAM Forensics (${label}) ===`);
+  console.log(`Binary: ${exePath} (${fileSizeMb} MB) | Temp: ${tempDir}\n`);
+
+  const cores = Math.max(1, os.cpus().length);
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    SPOTIBAI_PORTABLE_DIR: tempDir,
+    SPOTIBAI_ENABLE_SUSPEND: enableSuspend ? '1' : '0',
+    SPOTIBAI_DISABLE_SUSPEND: enableSuspend ? '0' : '1',
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT}`,
+  };
+
+  // Warm once so WebView2 profile exists cleanly, then test cold-ish launch in Scenario 1
+  const t0 = performance.now();
+  const child = spawn(exePath, [], { env, stdio: 'ignore', windowsHide: false });
+  const hostPid = child.pid!;
+  let coverProc: ChildProcess | null = null;
+  let browser: Browser | null = null;
+
+  try {
+    browser = await waitForCdp(CDP_PORT, 25000);
+    const mainPage = await waitForMainPage(browser, 20000);
+    const launchToReadyMs = round(performance.now() - t0, 1);
+
+    // Scenario 1: Cold Launch -> Main Ready (immediately after splash closes)
+    await mainPage.waitForTimeout(1200);
+    const s1Tree = sampleProcessTree(hostPid);
+    const s1Cdp = await inspectCdpDomAndLayers(mainPage);
+    printScenarioLine('S1 Cold Launch Ready', s1Tree);
+
+    // Scenario 2: Active Browsing + Playback (15-20 queued, 48 kHz WAV playing, Home->Search->Artist->Library + 80+ remote thumbnails)
+    const fallbackIds = [
+      'jfKfPfyJRdk', '5qap5aO4i9A', 'DWcJFNfaw9c', 'lTRiuFIWV54', 'rUxyKA_-grg',
+      '4xDzrJKXOOY', '7NOSDKb0HlU', 'n61ULEU7CO0', '21qNxnCS8WU', 'MVPTGNGiI-4',
+      'f02mOEt11OQ', 'TURbeWK2wwg', 'kgx4WGK0oNU', 'wAPCSnAhhC8', 'Na0w3Mz46GA',
+      'S_MOd40zlYU', 'bebuiaSKtU4', 'bP9gMpl1gyQ', '1oYVrxHSGHc', '8Z1eMy2FoX4',
+      'yLOM8R6lbQU', 'CLeZyIID9Bo', '8iU8LPEa4o0', 'qH3fETPsqXU', 'l7TxwBhtTUY',
+      '0r6C3z3TEKw', '1-xGerv5FOk', 'ALZHF5UqnU4', 'kJQP7kiw5Fk', '9bZkp7q19f0',
+      'dQw4w9WgXcQ', 'fJ9rUzIMcZQ', 'RgKAFK5djSk', 'OPf0YbXqDm0', 'JGwWNGJdvx8',
+      'hT_nvWreIhg', '60ItHLz5WEA', 'pRpeEdMmmQ0', 'CevxZvSJLk8', '09R8_2nJtjg',
+      'YQHsXMglC9A', 'k2qgadSvNyU', 'SlPhMPnQ58k', '3AtDnEC4zak', 'lp-EO5I60KA',
+      'uelHwf8o7_U', 'e-ORhEE9VVg', 'fRh_vgS2dFE', 'LsoLEjrDogU', 'kffacxfA7G4',
+      'RBumgq5yVrA', 'YqeW9_5kURI', 'pt8VYOfr8To', '2Vv-BfVoq4g', 'bo_efYhYU2A',
+      'Q0oIoR9mLwc', 'IcrbM1l_BoI', 'JRfuAukYTKg', 'hLQl3WQQoQ0', 'nfWlot6h_JM',
+      'papuvlVeZg8', '7PCkvCPvDXk', 'u9Dg-g7t2l4', 'M11SvDtPBhA', '3tmd-ClpJxA',
+      'VbfpW0pbvaU', '6Dh-RL__uN4', 'X2WH8mHJnhM', 'iik25wqIuFo', 'oHg5SJYRHA0',
+      'tAGnKpE4NCI', '1w7OgIMMRc4', 'fLexgOxsZu0', 'ktvTqknDobU', 'mWRsgZuwf_8',
+      'hTWKbfoikeg', 'zABLecsR5UE', 'Zi_XLOBDo_Y', 'sOnqjkJTMaA', 'FTQbiNvZqaY',
+      'DyDfgMOUjCI', 'UceaB4D0jpo', '4NRXx6U8ABQ', 'XXYlFuWEuKI', 'TUVcZfQe-Kw',
+    ];
+
+    const seedRes = await mainPage.evaluate(
+      async ({ ids, localWav }) => {
+        const invoke = (window as unknown as { __TAURI_INTERNALS__?: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__?.invoke;
+        const collected: Array<Record<string, unknown>> = [];
+        const seen = new Set<string>();
+        const api = window.reZero;
+        if (api?.audioSource?.search) {
+          for (const q of ['lofi chill beats', 'synthwave', 'anime ost', 'acoustic indie']) {
+            try {
+              const r = await api.audioSource.search(q, 'youtube', 25);
+              for (const t of r?.tracks ?? []) {
+                if (t?.identifier && !seen.has(t.identifier)) {
+                  seen.add(t.identifier);
+                  collected.push(t as unknown as Record<string, unknown>);
+                }
+              }
+            } catch {
+              // offline fallback below
+            }
+            if (collected.length >= 85) break;
+          }
+        }
+        // Pad up to 85 tracks with deterministic public YouTube thumbnails if offline or short
+        for (const id of ids) {
+          if (collected.length >= 85) break;
+          const ident = `yt:${id}`;
+          if (seen.has(ident)) continue;
+          seen.add(ident);
+          collected.push({
+            identifier: ident,
+            encoded: ident,
+            title: `Bench Track ${collected.length + 1}`,
+            author: `Artist ${(collected.length % 10) + 1}`,
+            durationMs: 180000,
+            uri: `https://music.youtube.com/watch?v=${id}`,
+            artworkUrl: `https://i.ytimg.com/vi/${id}/maxresdefault.jpg`,
+            source: 'youtube',
+            isStream: false,
+            isSeekable: true,
+          });
+        }
+
+        let playingLocal = false;
+        if (invoke) {
+          // Seed favorites + playlist via backend commands so Library has 85+ real rows
+          const pl = (await invoke('playlists_create', { name: 'Bench 85', description: 'RAM forensics' }).catch(() => null)) as { id?: string } | null;
+          if (pl?.id) {
+            await invoke('playlists_add_tracks', { playlistId: pl.id, tracks: collected.slice(0, 85) }).catch(() => undefined);
+          }
+          for (const t of collected.slice(0, 30)) {
+            await invoke('favorites_toggle', { track: t }).catch(() => undefined);
+          }
+          // Start real 48 kHz WASAPI playback with our generated stereo WAV file
+          const localTrack = {
+            identifier: 'local:bench-track',
+            encoded: 'local:bench-track',
+            title: 'Bench 48kHz Stereo',
+            author: 'Spotibai Bench',
+            durationMs: 150000,
+            uri: localWav,
+            artworkUrl: collected[0]?.artworkUrl ?? null,
+            source: 'local',
+            localPath: localWav,
+            isStream: false,
+            isSeekable: true,
+          };
+          await invoke('audio_load_and_play', {
+            track: localTrack,
+            trackKey: 'bench-local-1',
+            startPaused: false,
+            startPositionMs: 0,
+          }).catch(() => undefined);
+          playingLocal = true;
+        }
+        return { tracksSeeded: collected.length, playingLocal, sampleUrls: collected.slice(0, 85).map((t) => t.artworkUrl).filter(Boolean) };
+      },
+      { ids: fallbackIds, localWav: wavPath },
+    );
+
+    // Navigate Home -> Search -> Artist -> Library and scroll to decode 80+ remote covers
+    const clickNav = async (labelTxt: string) => {
+      await mainPage.evaluate((lbl) => {
+        const btn = Array.from(document.querySelectorAll('button')).find((b) =>
+          (b.textContent || '').trim() === lbl || (b.textContent || '').trim().includes(lbl),
+        );
+        btn?.click();
+      }, labelTxt);
+      await mainPage.waitForTimeout(700);
+    };
+
+    await clickNav('Home');
+    await clickNav('Search');
+    await mainPage.evaluate(async () => {
+      const input = document.querySelector('input[type="text"], input[type="search"]') as HTMLInputElement | null;
+      if (input) {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+        setter?.call(input, 'lofi');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      }
+    });
+    await mainPage.waitForTimeout(1600);
+    await clickNav('Library');
+    await mainPage.evaluate(async () => {
+      const scrollers = Array.from(document.querySelectorAll('.rz-scroll'));
+      for (const el of scrollers) {
+        for (let step = 0; step < 5; step++) {
+          el.scrollTop = (el.scrollHeight / 5) * step;
+          await new Promise((r) => setTimeout(r, 120));
+        }
+        el.scrollTop = 0;
+      }
+    });
+    await mainPage.waitForTimeout(1200);
+
+    // Also open Bench 85 playlist and load all 85+ cover candidates via real artwork pipeline in the DOM
+    await mainPage.evaluate(async () => {
+      const plBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+        (b.textContent || '').includes('Bench 85'),
+      );
+      plBtn?.click();
+    });
+    await mainPage.waitForTimeout(800);
+    // Load 80+ remote thumbnails cleanly using the same image dimensions ArtworkImage chooses
+    const galleryLoaded = await mainPage.evaluate(async (urls: string[]) => {
+      let host = document.getElementById('__bench-art-grid');
+      if (!host) {
+        host = document.createElement('div');
+        host.id = '__bench-art-grid';
+        host.style.cssText = 'position:fixed;right:0;bottom:0;width:480px;height:360px;overflow:auto;opacity:0.01;pointer-events:none;z-index:1;display:grid;grid-template-columns:repeat(8,1fr);gap:2px;';
+        document.body.appendChild(host);
+      }
+      host.innerHTML = '';
+      const promises: Promise<void>[] = [];
+      for (const u of urls.slice(0, 82)) {
+        const img = document.createElement('img');
+        img.width = 180;
+        img.height = 180;
+        img.style.cssText = 'width:56px;height:56px;object-fit:cover;';
+        img.decoding = 'async';
+        const p = new Promise<void>((res) => {
+          const timer = setTimeout(res, 2500);
+          img.onload = () => { clearTimeout(timer); res(); };
+          img.onerror = () => { clearTimeout(timer); res(); };
+        });
+        img.src = u;
+        host.appendChild(img);
+        promises.push(p);
+      }
+      await Promise.all(promises);
+      return host.querySelectorAll('img').length;
+    }, (seedRes.sampleUrls as string[]).slice(0, 82));
+
+    await mainPage.waitForTimeout(1000);
+    const s2Tree = sampleProcessTree(hostPid);
+    const s2Cdp = await inspectCdpDomAndLayers(mainPage);
+    printScenarioLine('S2 Active+80 Art+Audio', s2Tree);
+
+    // Scenario 3: Unfocused / Occluded (cover behind maximized topmost WinForms window while audio plays)
+    coverProc = spawnCoverWindow((occludeSec + 4) * 1000);
+    const occCpu0 = sampleProcessTree(hostPid);
+    const occStart = Date.now();
+    await new Promise((r) => setTimeout(r, occludeSec * 1000));
+    const s3Tree = sampleProcessTree(hostPid);
+    const occElapsed = Math.max(0.1, (Date.now() - occStart) / 1000);
+    const s3CpuPct = Math.max(0, round(((s3Tree.totalCpuSec - occCpu0.totalCpuSec) / (occElapsed * cores)) * 100, 2));
+    try { coverProc.kill(); } catch { /* ignore */ }
+    coverProc = null;
+    printScenarioLine(`S3 Occluded (${occludeSec}s)`, s3Tree);
+
+    // Scenario 4: Minimized / Hidden (48 kHz WASAPI playback continues natively in Rust)
+    setWindowState(hostPid, 'minimize');
+    await new Promise((r) => setTimeout(r, 4000)); // let TrySuspend debounce (2.5s) + trim settle
+    const minCpu0 = sampleProcessTree(hostPid);
+    const minStart = Date.now();
+    await new Promise((r) => setTimeout(r, Math.max(1000, (minimizeSec - 4) * 1000)));
+    const s4Tree = sampleProcessTree(hostPid);
+    const minElapsed = Math.max(0.1, (Date.now() - minStart) / 1000);
+    const s4CpuPct = Math.max(0, round(((s4Tree.totalCpuSec - minCpu0.totalCpuSec) / (minElapsed * cores)) * 100, 2));
+    printScenarioLine(`S4 Minimized (${minimizeSec}s)`, s4Tree);
+
+    // Check backend log for TrySuspend status if written
+    const logPath = path.join(tempDir, 'data', 'spotibai-backend.log');
+    let trySuspendLog: string[] = [];
+    if (fs.existsSync(logPath)) {
+      trySuspendLog = fs.readFileSync(logPath, 'utf8').split(/\r?\n/).filter((l) => /TrySuspend|suspend|occlu/i.test(l)).slice(-10);
+    }
+
+    const report = {
+      label,
+      mode: 'realworld-4-scenario',
+      timestamp: new Date().toISOString(),
+      exePath,
+      exeSizeMb: fileSizeMb,
+      enableSuspend,
+      seedSummary: { tracksSeeded: seedRes.tracksSeeded, playingLocal: seedRes.playingLocal, galleryImgsAttempted: galleryLoaded },
+      scenarios: {
+        s1_cold_launch: { launchToReadyMs, ...summarizeTree(s1Tree), cdp: s1Cdp },
+        s2_active_browsing_playback: { ...summarizeTree(s2Tree), cdp: s2Cdp },
+        s3_unfocused_occluded: { durationSec: occludeSec, cpuAvgPct: s3CpuPct, ...summarizeTree(s3Tree) },
+        s4_minimized_playing: { durationSec: minimizeSec, cpuAvgPct: s4CpuPct, ...summarizeTree(s4Tree), trySuspendLog },
+      },
+    };
+
+    console.log('\n--- 4-Scenario Real-World JSON ---');
+    console.log(JSON.stringify(report, null, 2));
+    if (outPath) {
+      fs.mkdirSync(path.dirname(outPath), { recursive: true });
+      fs.writeFileSync(outPath, JSON.stringify(report, null, 2));
+    }
+  } finally {
+    if (coverProc) {
+      try { coverProc.kill(); } catch { /* ignore */ }
+    }
+    if (browser) await browser.close().catch(() => undefined);
+    killProcessTree(hostPid);
+    await new Promise((r) => setTimeout(r, 400));
+    try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+}
+
 async function main(): Promise<void> {
   const exePath = parseArg('exe', DEFAULT_EXE);
   const label = parseArg('label', 'phase2');
   const outPath = parseArg('out', '');
   const enableSuspend = parseArg('suspend', '1') === '1';
-  const startupRuns = Number.parseInt(parseArg('startup-runs', '5'), 10) || 5;
-  const idleSec = Number.parseInt(parseArg('idle-sec', '15'), 10) || 15;
-  const cdpAudit = parseArg('cdp-audit', '1') === '1';
+  const scenarios = parseArg('scenarios', 'default');
 
   if (!fs.existsSync(exePath)) {
     throw new Error(`Executable not found: ${exePath}`);
   }
+
+  if (scenarios === 'realworld') {
+    const occludeSec = Number.parseInt(parseArg('occlude-sec', '30'), 10) || 30;
+    const minimizeSec = Number.parseInt(parseArg('minimize-sec', '30'), 10) || 30;
+    await runRealWorldScenarios(exePath, label, outPath, enableSuspend, occludeSec, minimizeSec);
+    return;
+  }
+
+  const startupRuns = Number.parseInt(parseArg('startup-runs', '5'), 10) || 5;
+  const idleSec = Number.parseInt(parseArg('idle-sec', '15'), 10) || 15;
+  const cdpAudit = parseArg('cdp-audit', '1') === '1';
 
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'spotibai-tauri-bench-'));
   const fileSizeMb = round(fs.statSync(exePath).size / (1024 * 1024), 2);
