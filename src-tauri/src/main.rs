@@ -27,7 +27,10 @@ use spotibai_core::{
     EfficiencyRuntimeState, EngineStartupChecks, EngineStartupStage, EngineStartupStatus,
 };
 use spotibai_db::{Database, ProfileRepo};
-use spotibai_platform_win::{evaluate_efficiency, AppPaths, HotkeyManager, SmtcController};
+use spotibai_platform_win::{
+    evaluate_efficiency, AppPaths, DiscordPlaybackSnapshot, DiscordRpcConfig,
+    DiscordRpcController, HotkeyManager, SmtcController,
+};
 use spotibai_sources::SourceService;
 use crate::prefs::PrefsStore;
 use crate::state::AppState;
@@ -131,6 +134,10 @@ fn main() {
     audio.set_autoplay(initial_prefs.autoplay_enabled);
 
     let smtc = SmtcController::new();
+    let discord_rpc = DiscordRpcController::new(
+        runtime_handle.clone(),
+        DiscordRpcConfig::from_prefs(&initial_prefs),
+    );
     let hotkeys = HotkeyManager::new();
     let initial_eff: EfficiencyRuntimeState =
         evaluate_efficiency(initial_prefs.efficiency_mode, true, true);
@@ -161,6 +168,7 @@ fn main() {
         audio,
         prefs,
         smtc,
+        discord_rpc,
         hotkeys,
         tray: Arc::new(TrayController::default()),
         runtime_handle: runtime_handle.clone(),
@@ -363,6 +371,7 @@ fn main() {
             commands::misc::open_cache_folder,
             commands::misc::fetch_image_data_url,
             commands::misc::process_get_metrics,
+            commands::misc::discord_rpc_get_status,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -397,6 +406,46 @@ fn main() {
                     "audio:background-reconcile",
                     serde_json::json!({ "player": player, "queue": queue }),
                 );
+            }));
+
+            // Wire Discord Rich Presence status events + direct Rust playback hook
+            // (keeps Discord & suspended Windows SMTC synced even while WebView2 is TrySuspend()ed)
+            let h_discord = handle.clone();
+            let st_discord = st.clone();
+            st.discord_rpc.set_status_callback(Arc::new(move |status| {
+                st_discord.emit_to_main_if_awake(&h_discord, "discord-rpc:status", status);
+            }));
+            let st_pb_hook = st.clone();
+            st.audio.set_state_change_callback(Arc::new(move |player, speed| {
+                st_pb_hook
+                    .discord_rpc
+                    .update_playback(DiscordPlaybackSnapshot::from_player_state(&player, speed));
+                if st_pb_hook.main_suspended.load(Ordering::Acquire) {
+                    if let Some(ref track) = player.current_track {
+                        let status_str = match player.status {
+                            spotibai_core::PlaybackStatus::Playing => "playing",
+                            spotibai_core::PlaybackStatus::Paused => "paused",
+                            spotibai_core::PlaybackStatus::Loading
+                            | spotibai_core::PlaybackStatus::Buffering => "buffering",
+                            _ => "stopped",
+                        };
+                        let clean_title = spotibai_core::sanitize_track_title(
+                            &track.title,
+                            Some(&track.author),
+                        );
+                        let clean_artist = spotibai_core::sanitize_artist_name(&track.author);
+                        st_pb_hook.smtc.sync(
+                            Some(&clean_title),
+                            Some(&clean_artist),
+                            track.album.as_deref(),
+                            status_str,
+                            player.position_ms,
+                            player.duration_ms,
+                        );
+                    } else {
+                        st_pb_hook.smtc.clear();
+                    }
+                }
             }));
 
             // Wire SMTC -> handle directly in Rust when suspended so media keys never wake WebView2

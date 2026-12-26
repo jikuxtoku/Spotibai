@@ -89,3 +89,8 @@ pub async fn fetch_image_data_url(
 pub fn process_get_metrics() -> spotibai_platform_win::ProcessMetrics {
     spotibai_platform_win::current_process_metrics()
 }
+
+#[tauri::command]
+pub fn discord_rpc_get_status(state: State<'_, AppState>) -> spotibai_core::DiscordRpcStatus {
+    state.discord_rpc.status()
+}

@@ -4,6 +4,8 @@ import {
   type AudioEngineStatus,
   type CacheMaxSizeGb,
   type DiagnosticsSnapshot,
+  type DiscordRpcActivityType,
+  type DiscordRpcStatus,
   type DoubleClickTrackAction,
   type EfficiencyMode,
   type HotkeysConfig,
@@ -16,12 +18,15 @@ import {
   type TexturePreset,
   type ThemeMode,
   type YtDlpCheckUpdateResponse,
+  sanitizeArtistName,
+  sanitizeTrackTitle,
 } from '@kaijin-re-zero/shared';
 import {
   AlertTriangle,
   Check,
   Copy,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
   FolderOpen,
@@ -38,7 +43,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { SoundCloudMark, SpotifyMark, YouTubeMusicMark } from '@/components/BrandIcons';
+import { DiscordMark, SoundCloudMark, SpotifyMark, YouTubeMusicMark } from '@/components/BrandIcons';
 import {
   SolidActivityIcon,
   SolidDatabaseIcon,
@@ -53,7 +58,7 @@ import { LiquidMorphPill, LiquidMorphView } from '@/components/LiquidMorph';
 import { ThemePreviewCard } from '@/components/ThemePreviewCard';
 import { apiClient } from '@/lib/apiClient';
 import { bakeCustomBackground } from '@/lib/backgroundBaker';
-import { formatFileSize } from '@/lib/format';
+import { formatFileSize, formatTime, resolveArtworkUrl } from '@/lib/format';
 import { localAudioEngine, type LocalAudioDiagnostics } from '@/lib/localAudioEngine';
 import { extractPaletteFromDataUrl } from '@/lib/paletteExtractor';
 import {
@@ -215,6 +220,8 @@ function renderSectionIcon(id: SettingsSectionId): React.ReactNode {
       return <Zap size={14} strokeWidth={2.2} />;
     case 'sources':
       return <Radio size={14} strokeWidth={2.2} />;
+    case 'discord':
+      return <DiscordMark size={14} />;
     case 'remote':
       return <SolidRemoteIcon size={14} />;
     case 'cache':
@@ -352,6 +359,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
   const fetchCachedTracks = useLibraryStore((s) => s.fetchCachedTracks);
 
   const player = usePlayerStore((s) => s.player);
+  const displayPositionMs = usePlayerStore((s) => s.displayPositionMs);
   const pushToast = useUiStore((s) => s.pushToast);
   const goBack = useUiStore((s) => s.goBack);
   const canGoBack = useUiStore((s) => s.canGoBack);
@@ -382,6 +390,37 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
   const [checkingYtDlp, setCheckingYtDlp] = useState(false);
   const [updatingYtDlp, setUpdatingYtDlp] = useState(false);
   const [ytDlpFeedback, setYtDlpFeedback] = useState<string | null>(null);
+
+  // Discord Rich Presence state
+  const [discordStatus, setDiscordStatus] = useState<DiscordRpcStatus | null>(null);
+  const [discordClientIdInput, setDiscordClientIdInput] = useState(
+    preferences.discordRpcClientId ?? '',
+  );
+  const [savingDiscordId, setSavingDiscordId] = useState(false);
+
+  useEffect(() => {
+    setDiscordClientIdInput(preferences.discordRpcClientId ?? '');
+  }, [preferences.discordRpcClientId]);
+
+  useEffect(() => {
+    if (activeSection !== 'discord') return;
+    let active = true;
+    const rpcApi = window.reZero?.discordRpc;
+    if (!rpcApi) return;
+    void rpcApi
+      .getStatus()
+      .then((s) => {
+        if (active) setDiscordStatus(s);
+      })
+      .catch(() => undefined);
+    const unsub = rpcApi.onStatusChange((s) => {
+      if (active) setDiscordStatus(s);
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [activeSection]);
 
   useEffect(() => {
     if (initialSection) {
@@ -2437,6 +2476,365 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
                       </button>
                     </div>
                   </div>
+                </>
+              );
+            })()}
+
+            {/* ==================== DISCORD RICH PRESENCE ==================== */}
+            {activeSection === 'discord' && (() => {
+              const effState = discordStatus?.state ?? (
+                !preferences.discordRpcEnabled
+                  ? 'disabled'
+                  : !discordStatus?.clientIdConfigured && !preferences.discordRpcClientId
+                    ? 'missing-client-id'
+                    : 'discord-not-running'
+              );
+              const discordPill = (() => {
+                switch (effState) {
+                  case 'connected':
+                    return {
+                      text: 'Connected to Discord',
+                      cls: 'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-400/14 dark:text-emerald-300',
+                      dot: 'bg-emerald-500',
+                    };
+                  case 'discord-not-running':
+                    return {
+                      text: 'Discord Not Detected',
+                      cls: 'bg-amber-500/12 text-amber-700 dark:bg-amber-400/14 dark:text-amber-300',
+                      dot: 'bg-amber-500',
+                    };
+                  case 'missing-client-id':
+                    return {
+                      text: 'Client ID Needed',
+                      cls: 'bg-sky-500/12 text-sky-700 dark:bg-sky-400/14 dark:text-sky-300',
+                      dot: 'bg-sky-500',
+                    };
+                  case 'error':
+                    return {
+                      text: 'Connection Error',
+                      cls: 'bg-rose-500/12 text-rose-700 dark:bg-rose-400/14 dark:text-rose-300',
+                      dot: 'bg-rose-500',
+                    };
+                  default:
+                    return {
+                      text: 'Disabled',
+                      cls: 'bg-black/[0.06] text-[#6E6E73] dark:bg-white/[0.08] dark:text-[#98989F]',
+                      dot: 'bg-[#8E8E93]',
+                    };
+                }
+              })();
+
+              const liveTrack = player.currentTrack;
+              const isSample = !liveTrack;
+              const previewTitle = liveTrack
+                ? sanitizeTrackTitle(liveTrack.title, liveTrack.author) || 'Unknown Track'
+                : 'Midnight City';
+              const rawArtist = liveTrack ? sanitizeArtistName(liveTrack.author) : 'M83';
+              const previewAlbum = liveTrack?.album?.trim() || (isSample ? 'Hurry Up, We’re Dreaming' : null);
+              const previewState = (() => {
+                if (!rawArtist || rawArtist === 'Unknown Artist') return 'Playing on Spotibai';
+                if (previewAlbum && previewAlbum.toLowerCase() !== previewTitle.toLowerCase()) {
+                  const combined = `${rawArtist} · ${previewAlbum}`;
+                  if (combined.length <= 64) return combined;
+                }
+                return rawArtist;
+              })();
+              const previewIsLocal = Boolean(
+                liveTrack && (liveTrack.source === 'local' || liveTrack.identifier.startsWith('local:')),
+              );
+              const previewArtUrl =
+                !previewIsLocal && liveTrack?.artworkUrl
+                  ? resolveArtworkUrl(liveTrack.artworkUrl, apiClient.getBaseUrl(), apiClient.getToken())
+                  : null;
+              const previewPaused = Boolean(liveTrack && (player.paused || player.status === 'paused' || !player.playing));
+              const previewHidden = previewPaused && preferences.discordRpcHideWhenPaused;
+              const previewDurMs = liveTrack
+                ? (player.durationMs > 0 ? player.durationMs : liveTrack.durationMs)
+                : 243_000;
+              const previewPosMs = liveTrack ? Math.min(displayPositionMs, previewDurMs || displayPositionMs) : 78_000;
+              const previewProgress = previewDurMs > 0 ? Math.max(0, Math.min(100, (previewPosMs / previewDurMs) * 100)) : 0;
+              const showPreviewBar =
+                !previewPaused && preferences.discordRpcShowTimestamps && previewDurMs > 0 && !liveTrack?.isStream;
+              const headerText =
+                preferences.discordRpcActivityType === 'listening'
+                  ? 'LISTENING TO SPOTIBAI'
+                  : 'PLAYING SPOTIBAI';
+              const buttonLabel = liveTrack
+                ? liveTrack.source === 'soundcloud'
+                  ? 'Open on SoundCloud'
+                  : liveTrack.source === 'spotify'
+                    ? 'Open on Spotify'
+                    : liveTrack.source === 'local'
+                      ? null
+                      : 'Listen on YouTube'
+                : 'Listen on YouTube';
+
+              const handleSaveDiscordClientId = async (e: React.FormEvent) => {
+                e.preventDefault();
+                const cleaned = discordClientIdInput.trim();
+                if (cleaned && !/^\d{17,22}$/.test(cleaned)) {
+                  pushToast('warning', 'Discord Application ID must be 17–22 digits');
+                  return;
+                }
+                setSavingDiscordId(true);
+                try {
+                  await updatePreferences({ discordRpcClientId: cleaned || null });
+                  pushToast('success', cleaned ? 'Discord Client ID saved' : 'Discord Client ID cleared');
+                } finally {
+                  setSavingDiscordId(false);
+                }
+              };
+
+              return (
+                <>
+                  {/* Master Toggle + Status */}
+                  <div className={`${cardCls} flex flex-col gap-4`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <DiscordMark size={15} className="text-[#5865F2]" />
+                        <p className="text-[13.5px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
+                          Discord Rich Presence
+                        </p>
+                      </div>
+                      <span
+                        className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${discordPill.cls}`}
+                      >
+                        <span className={`h-1.5 w-1.5 rounded-full ${discordPill.dot}`} />
+                        {discordPill.text}
+                      </span>
+                    </div>
+
+                    {discordStatus?.lastError && effState === 'error' && (
+                      <div className="flex items-center gap-2 rounded-xl bg-rose-500/10 px-3 py-2 text-[12px] text-rose-700 dark:text-rose-300">
+                        <AlertTriangle size={14} className="shrink-0" />
+                        <span>{discordStatus.lastError}</span>
+                      </div>
+                    )}
+
+                    <ToggleSwitch
+                      checked={preferences.discordRpcEnabled}
+                      onChange={(v) => void updatePreferences({ discordRpcEnabled: v })}
+                      label="Enable Discord Rich Presence"
+                      description="Broadcast your currently playing track natively via Rust IPC — stays live even when minimized to tray."
+                    />
+                  </div>
+
+                  {/* Live Discord Activity Preview Card */}
+                  <div className={`${cardCls} flex flex-col gap-3`}>
+                    <div className="flex items-center justify-between">
+                      <p className="text-[12.5px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
+                        Live Activity Preview
+                      </p>
+                      <span className="text-[11px] text-[#6E6E73] dark:text-[#98989F]">
+                        {isSample ? 'Sample preview' : previewPaused ? 'Paused' : 'Live'}
+                      </span>
+                    </div>
+
+                    {previewHidden ? (
+                      <div className="rounded-xl border border-dashed border-black/[0.12] px-4 py-6 text-center text-[12px] text-[#6E6E73] dark:border-white/[0.14] dark:text-[#98989F]">
+                        Activity is hidden on Discord while playback is paused.
+                      </div>
+                    ) : (
+                      <div className="rounded-xl bg-[#1E1F22] p-3.5 text-[#F2F3F5] shadow-md ring-1 ring-white/[0.06]">
+                        <p className="mb-2.5 text-[10px] font-bold tracking-[0.06em] text-[#B5BAC1]">
+                          {headerText}
+                        </p>
+                        <div className="flex items-center gap-3.5">
+                          <div className="relative h-16 w-16 shrink-0">
+                            {previewArtUrl ? (
+                              <img
+                                src={previewArtUrl}
+                                alt={previewTitle}
+                                className="h-16 w-16 rounded-lg object-cover shadow-sm"
+                              />
+                            ) : (
+                              <div className="flex h-16 w-16 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500/80 via-violet-500/75 to-fuchsia-500/75 shadow-sm">
+                                <Radio size={24} className="text-white" />
+                              </div>
+                            )}
+                            {(previewPaused || previewArtUrl) && (
+                              <span
+                                title={previewPaused ? 'Paused on Spotibai' : 'Playing on Spotibai'}
+                                className="absolute -bottom-1 -right-1 flex h-5 w-5 items-center justify-center rounded-full bg-[#1E1F22] ring-2 ring-[#1E1F22]"
+                              >
+                                <span
+                                  className={`flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-bold text-white ${
+                                    previewPaused ? 'bg-[#80848E]' : 'bg-[#5865F2]'
+                                  }`}
+                                >
+                                  {previewPaused ? '❚❚' : '♪'}
+                                </span>
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-[13.5px] font-semibold leading-snug text-white">
+                              {previewTitle}
+                            </p>
+                            <p className="truncate text-[12px] text-[#DBDEE1]">{previewState}</p>
+                            <p className="truncate text-[11px] text-[#949BA4]">
+                              {previewPaused
+                                ? 'Paused on Spotibai'
+                                : previewAlbum || 'Playing on Spotibai'}
+                            </p>
+
+                            {showPreviewBar && (
+                              <div className="mt-2 flex items-center gap-2 text-[10.5px] tabular-nums text-[#B5BAC1]">
+                                <span>{formatTime(previewPosMs)}</span>
+                                <div className="h-1 flex-1 overflow-hidden rounded-full bg-white/[0.14]">
+                                  <div
+                                    className="h-full rounded-full bg-white transition-[width] duration-300"
+                                    style={{ width: `${previewProgress}%` }}
+                                  />
+                                </div>
+                                <span>{formatTime(previewDurMs)}</span>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        {preferences.discordRpcShowSourceButton && buttonLabel && (
+                          <div className="mt-3">
+                            <div className="flex h-8 w-full items-center justify-center rounded-md bg-[#4E5058] text-[12px] font-medium text-white">
+                              {buttonLabel}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Display & Behavior */}
+                  <div className={`${cardCls} flex flex-col gap-4`}>
+                    <div className="flex flex-col gap-2">
+                      <p className="text-[12.5px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
+                        Activity Header
+                      </p>
+                      <div
+                        role="radiogroup"
+                        aria-label="Discord activity header style"
+                        className="inline-flex w-fit rounded-xl bg-black/[0.045] p-1 dark:bg-white/[0.06]"
+                      >
+                        {(
+                          [
+                            { id: 'listening', label: 'Listening to Spotibai' },
+                            { id: 'playing', label: 'Playing Spotibai' },
+                          ] as Array<{ id: DiscordRpcActivityType; label: string }>
+                        ).map((opt) => {
+                          const active = preferences.discordRpcActivityType === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              role="radio"
+                              aria-checked={active}
+                              onClick={() =>
+                                void updatePreferences({ discordRpcActivityType: opt.id })
+                              }
+                              className={`relative rounded-lg px-3.5 py-1.5 text-[12px] font-semibold transition ${
+                                active
+                                  ? 'text-white dark:text-[#111111]'
+                                  : 'text-[#55555B] hover:text-[#111111] dark:text-[#A1A1AA] dark:hover:text-[#F5F5F7]'
+                              }`}
+                            >
+                              {active && (
+                                <LiquidMorphPill
+                                  layoutId="discord-activity-type"
+                                  intensity="subtle"
+                                  className="rounded-lg bg-[#111111] dark:bg-[#F5F5F7]"
+                                />
+                              )}
+                              <span className="relative z-10">{opt.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="h-px bg-black/[0.06] dark:bg-white/[0.06]" />
+
+                    <ToggleSwitch
+                      checked={preferences.discordRpcShowTimestamps}
+                      onChange={(v) => void updatePreferences({ discordRpcShowTimestamps: v })}
+                      label="Show Live Progress & Timestamps"
+                      description="Displays a synced progress bar (Listening) or elapsed time adjusted for playback speed."
+                    />
+                    <ToggleSwitch
+                      checked={preferences.discordRpcHideWhenPaused}
+                      onChange={(v) => void updatePreferences({ discordRpcHideWhenPaused: v })}
+                      label="Hide Presence When Paused"
+                      description="Clears your Discord status immediately when playback is paused."
+                    />
+                    <ToggleSwitch
+                      checked={preferences.discordRpcShowSourceButton}
+                      onChange={(v) => void updatePreferences({ discordRpcShowSourceButton: v })}
+                      label="Show Source Link Button"
+                      description="Adds a clean link button (YouTube / SoundCloud / Spotify) for online tracks."
+                    />
+                  </div>
+
+                  {/* Discord Application Client ID */}
+                  <form onSubmit={handleSaveDiscordClientId} className={`${cardCls} flex flex-col gap-3`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <p className="text-[12.5px] font-semibold text-[#111111] dark:text-[#F5F5F7]">
+                          Discord Application Client ID
+                        </p>
+                        <p className="mt-0.5 text-[11.5px] text-[#6E6E73] dark:text-[#98989F]">
+                          Optional override for <code className="font-mono">SPOTIBAI_DISCORD_CLIENT_ID</code>.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void window.reZero?.openExternal('https://discord.com/developers/applications')
+                        }
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-black/[0.05] px-2.5 py-1.5 text-[11.5px] font-semibold text-[#111111] hover:bg-black/[0.09] dark:bg-white/[0.08] dark:text-[#F5F5F7]"
+                      >
+                        Developer Portal
+                        <ExternalLink size={11} />
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        placeholder="e.g. 1234567890123456789"
+                        value={discordClientIdInput}
+                        onChange={(e) => setDiscordClientIdInput(e.target.value)}
+                        className="h-9 min-w-[220px] flex-1 rounded-xl border border-black/[0.08] bg-white px-3 font-mono text-[12px] outline-none focus:border-black/25 dark:border-white/[0.1] dark:bg-[#1E1E22]"
+                      />
+                      <button
+                        type="submit"
+                        disabled={savingDiscordId}
+                        className="rounded-xl bg-[#111111] px-4 py-2 text-[12px] font-semibold text-white hover:opacity-90 disabled:opacity-50 dark:bg-[#F5F5F7] dark:text-[#111111]"
+                      >
+                        {savingDiscordId ? 'Saving…' : 'Save'}
+                      </button>
+                      {preferences.discordRpcClientId && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDiscordClientIdInput('');
+                            void updatePreferences({ discordRpcClientId: null });
+                          }}
+                          className="rounded-xl bg-black/[0.05] px-3 py-2 text-[12px] font-semibold text-[#6E6E73] hover:bg-black/[0.09] dark:bg-white/[0.08] dark:text-[#98989F]"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+
+                    <p className="text-[11px] leading-relaxed text-[#6E6E73] dark:text-[#98989F]">
+                      60-second setup: create an app named <strong>Spotibai</strong>, upload art keys{' '}
+                      <code className="font-mono">spotibai_logo</code>,{' '}
+                      <code className="font-mono">spotibai_icon</code>, and{' '}
+                      <code className="font-mono">spotibai_paused</code> under{' '}
+                      <strong>Rich Presence → Art Assets</strong>, then paste the Application ID above.
+                    </p>
+                  </form>
                 </>
               );
             })()}

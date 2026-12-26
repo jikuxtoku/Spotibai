@@ -4336,6 +4336,7 @@ dependencies = [
  "criterion",
  "regex",
  "serde",
+ "serde_json",
  "uuid",
 ]
 
@@ -4359,13 +4360,17 @@ dependencies = [
 name = "spotibai-platform-win"
 version = "2.2.0"
 dependencies = [
+ "chrono",
  "parking_lot 0.13.0",
  "raw-window-handle",
  "regex",
  "serde",
+ "serde_json",
  "spotibai-core",
  "thiserror 2.0.24",
+ "tokio",
  "tracing",
+ "uuid",
  "webview2-com",
  "window-vibrancy",
  "windows",

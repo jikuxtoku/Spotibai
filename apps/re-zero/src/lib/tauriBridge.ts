@@ -6,6 +6,7 @@ import type {
   AudioEngineStatus,
   CreateProfileRequest,
   DesktopPreferences,
+  DiscordRpcStatus,
   EfficiencyMode,
   HotkeysConfig,
   Profile,
@@ -396,6 +397,10 @@ export function installTauriBridge(): void {
       register: (config: HotkeysConfig, enabled: boolean) =>
         invoke<HotkeyRegisterResult>('hotkeys_register', { config, enabled }),
       onAction: (cb) => subscribeEvent<HotkeyAction>('hotkey:action', cb),
+    },
+    discordRpc: {
+      getStatus: () => invoke<DiscordRpcStatus>('discord_rpc_get_status'),
+      onStatusChange: (cb) => subscribeEvent<DiscordRpcStatus>('discord-rpc:status', cb),
     },
     pickMusicFolder: () => invoke<string | null>('pick_music_folder'),
     getDefaultMusicDir: () => invoke<string>('get_default_music_dir'),

@@ -14,7 +14,7 @@ use spotibai_core::{
 };
 use spotibai_db::Database;
 use spotibai_platform_win::{
-    evaluate_efficiency, AppPaths, HotkeyManager, SmtcController,
+    evaluate_efficiency, AppPaths, DiscordRpcController, HotkeyManager, SmtcController,
 };
 use spotibai_sources::SourceService;
 use crate::prefs::PrefsStore;
@@ -28,6 +28,7 @@ pub struct AppState {
     pub audio: PlaybackCoordinator,
     pub prefs: PrefsStore,
     pub smtc: SmtcController,
+    pub discord_rpc: DiscordRpcController,
     pub hotkeys: HotkeyManager,
     pub tray: Arc<TrayController>,
     pub runtime_handle: tokio::runtime::Handle,
@@ -188,6 +189,7 @@ impl AppState {
         self.audio.stop();
         self.hotkeys.unregister_all();
         self.sources.yt_dlp.kill_all_sync();
+        self.discord_rpc.clear_and_shutdown_sync();
         self.smtc.clear();
         app.exit(0);
     }

@@ -32,6 +32,11 @@ describe('filterSettingsNav', () => {
     const historyIds = filterSettingsNav('clear history').flatMap((g) => g.items.map((i) => i.id));
     assert.ok(historyIds.includes('playback'));
     assert.ok(historyIds.includes('cache'));
+
+    for (const kw of ['discord', 'rich presence', 'rpc', 'status']) {
+      const matches = filterSettingsNav(kw).flatMap((g) => g.items.map((i) => i.id));
+      assert.ok(matches.includes('discord'), `expected "${kw}" to match discord section`);
+    }
   });
 
   it('returns empty array for unmatched queries', () => {

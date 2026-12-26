@@ -123,6 +123,27 @@ export const BridgeSettingsSchema = z.object({
 });
 export type BridgeSettings = z.infer<typeof BridgeSettingsSchema>;
 
+export const DiscordRpcActivityTypeSchema = z.enum(['listening', 'playing']);
+export type DiscordRpcActivityType = z.infer<typeof DiscordRpcActivityTypeSchema>;
+
+export const DiscordRpcStatusStateSchema = z.enum([
+  'connected',
+  'discord-not-running',
+  'missing-client-id',
+  'disabled',
+  'error',
+]);
+export type DiscordRpcStatusState = z.infer<typeof DiscordRpcStatusStateSchema>;
+
+export const DiscordRpcStatusSchema = z.object({
+  state: DiscordRpcStatusStateSchema,
+  clientIdConfigured: z.boolean(),
+  pipeIndex: z.number().int().min(0).max(9).nullable(),
+  lastError: z.string().nullable(),
+  activeTrackTitle: z.string().nullable(),
+});
+export type DiscordRpcStatus = z.infer<typeof DiscordRpcStatusSchema>;
+
 export const DesktopPreferencesSchema = z.object({
   bridgeUrl: z.url(),
   bridgeToken: z.string(),
@@ -180,6 +201,12 @@ export const DesktopPreferencesSchema = z.object({
     stop: 'MediaStop',
     miniPlayer: 'CommandOrControl+Shift+M',
   }),
+  discordRpcEnabled: z.boolean().default(false),
+  discordRpcActivityType: DiscordRpcActivityTypeSchema.default('listening'),
+  discordRpcShowTimestamps: z.boolean().default(true),
+  discordRpcHideWhenPaused: z.boolean().default(false),
+  discordRpcShowSourceButton: z.boolean().default(false),
+  discordRpcClientId: z.string().nullable().default(null),
 });
 export type DesktopPreferences = z.infer<typeof DesktopPreferencesSchema>;
 

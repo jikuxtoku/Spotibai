@@ -119,6 +119,11 @@ impl PrefsStore {
         if !matches!(p.max_cache_size_gb, None | Some(1) | Some(3) | Some(10)) {
             p.max_cache_size_gb = Some(3);
         }
+        p.discord_rpc_client_id = p
+            .discord_rpc_client_id
+            .take()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
     }
 }
 

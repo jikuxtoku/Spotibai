@@ -1,3 +1,4 @@
+pub mod discord_rpc;
 pub mod hotkeys;
 pub mod paths;
 pub mod power;
@@ -6,6 +7,7 @@ pub mod smtc;
 pub mod webview2_suspend;
 pub mod window_win32;
 
+pub use discord_rpc::{DiscordPlaybackSnapshot, DiscordRpcConfig, DiscordRpcController};
 pub use hotkeys::{HotkeyManager, HotkeyRegisterResult};
 pub use paths::AppPaths;
 pub use power::{evaluate_efficiency, query_system_power};

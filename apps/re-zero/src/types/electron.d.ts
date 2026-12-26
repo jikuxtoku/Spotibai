@@ -2,6 +2,7 @@ import type {
   AudioEngineStatus,
   CreateProfileRequest,
   DesktopPreferences,
+  DiscordRpcStatus,
   EfficiencyMode,
   HotkeysConfig,
   Profile,
@@ -260,6 +261,10 @@ export interface ReZeroElectronApi {
   hotkeys: {
     register: (config: HotkeysConfig, enabled: boolean) => Promise<HotkeyRegisterResult>;
     onAction: (cb: (action: HotkeyAction) => void) => () => void;
+  };
+  discordRpc?: {
+    getStatus: () => Promise<DiscordRpcStatus>;
+    onStatusChange: (cb: (status: DiscordRpcStatus) => void) => () => void;
   };
   pickMusicFolder: () => Promise<string | null>;
   getDefaultMusicDir: () => Promise<string>;

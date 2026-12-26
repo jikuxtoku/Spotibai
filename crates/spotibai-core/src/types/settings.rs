@@ -374,6 +374,39 @@ impl Default for BridgeSettings {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiscordRpcActivityType {
+    Listening,
+    Playing,
+}
+
+impl Default for DiscordRpcActivityType {
+    fn default() -> Self {
+        Self::Listening
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DiscordRpcStatusState {
+    Connected,
+    DiscordNotRunning,
+    MissingClientId,
+    Disabled,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscordRpcStatus {
+    pub state: DiscordRpcStatusState,
+    pub client_id_configured: bool,
+    pub pipe_index: Option<u8>,
+    pub last_error: Option<String>,
+    pub active_track_title: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopPreferences {
@@ -437,6 +470,18 @@ pub struct DesktopPreferences {
     pub global_media_keys_enabled: bool,
     #[serde(default)]
     pub hotkeys: HotkeysConfig,
+    #[serde(default)]
+    pub discord_rpc_enabled: bool,
+    #[serde(default)]
+    pub discord_rpc_activity_type: DiscordRpcActivityType,
+    #[serde(default = "default_true")]
+    pub discord_rpc_show_timestamps: bool,
+    #[serde(default)]
+    pub discord_rpc_hide_when_paused: bool,
+    #[serde(default)]
+    pub discord_rpc_show_source_button: bool,
+    #[serde(default)]
+    pub discord_rpc_client_id: Option<String>,
 }
 
 fn default_output_id() -> String { "default".to_string() }
@@ -475,6 +520,12 @@ impl Default for DesktopPreferences {
             speed_fx: SpeedFxPrefs::default(),
             global_media_keys_enabled: true,
             hotkeys: HotkeysConfig::default(),
+            discord_rpc_enabled: false,
+            discord_rpc_activity_type: DiscordRpcActivityType::Listening,
+            discord_rpc_show_timestamps: true,
+            discord_rpc_hide_when_paused: false,
+            discord_rpc_show_source_button: false,
+            discord_rpc_client_id: None,
         }
     }
 }

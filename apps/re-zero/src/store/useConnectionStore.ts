@@ -79,6 +79,12 @@ export const DEFAULT_PREFS: DesktopPreferences = {
     stop: 'MediaStop',
     miniPlayer: 'CommandOrControl+Shift+M',
   },
+  discordRpcEnabled: false,
+  discordRpcActivityType: 'listening',
+  discordRpcShowTimestamps: true,
+  discordRpcHideWhenPaused: false,
+  discordRpcShowSourceButton: false,
+  discordRpcClientId: null,
 };
 
 function mergePrefs(raw?: Partial<DesktopPreferences> | null): DesktopPreferences {

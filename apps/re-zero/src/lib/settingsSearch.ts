@@ -5,6 +5,7 @@ export type SettingsSectionId =
   | 'desktop'
   | 'performance'
   | 'sources'
+  | 'discord'
   | 'remote'
   | 'cache'
   | 'diagnostics'
@@ -162,6 +163,22 @@ export const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
           'audio engine',
           'update',
           'fallback',
+        ],
+      },
+      {
+        id: 'discord',
+        group: 'integrations',
+        title: 'Discord Rich Presence',
+        subtitle: 'Show your live song, album art, and progress bar on Discord.',
+        keywords: [
+          'discord',
+          'rich presence',
+          'rpc',
+          'status',
+          'listening',
+          'playing',
+          'activity',
+          'profile',
         ],
       },
       {

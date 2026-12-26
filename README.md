@@ -69,6 +69,14 @@ npm run stress       # 1,000-cycle WebView2 + Rust memory/handle leak stress tes
 - **EQ Presets:** 16 audiophile 15-band EQ presets (`25 Hz – 16 kHz`) across *Reference & Studio*, *Tonal & Mood*, and *Genres & Speech*.
 - **Play-Counting Rule:** `Time Listened` accumulates strictly while `playing` (excluding paused, buffering, and seek-skipped spans); `Total Plays` increments once per playthrough after `>= 50%` real listening time (or `>= 30s` for streams).
 
+### Discord Rich Presence Setup (60 seconds)
+1. Open the [Discord Developer Portal](https://discord.com/developers/applications) and create a **New Application** named **`Spotibai`**.
+2. Under **Rich Presence → Art Assets**, upload three square icons with these exact keys:
+   - `spotibai_logo` — fallback artwork for local files or tracks without public HTTPS covers
+   - `spotibai_icon` — small circular corner badge shown while playing
+   - `spotibai_paused` — small circular corner badge shown while paused
+3. Copy the **Application ID** and paste it into **Settings → Integrations → Discord Rich Presence** (or set `SPOTIBAI_DISCORD_CLIENT_ID` in your environment; see `.env.example`), then toggle Rich Presence **ON**.
+
 ---
 
 ## Project Structure

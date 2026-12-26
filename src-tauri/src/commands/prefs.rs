@@ -62,6 +62,18 @@ pub async fn prefs_set(
         .await;
     }
 
+    if patch.get("discordRpcEnabled").is_some()
+        || patch.get("discordRpcActivityType").is_some()
+        || patch.get("discordRpcShowTimestamps").is_some()
+        || patch.get("discordRpcHideWhenPaused").is_some()
+        || patch.get("discordRpcShowSourceButton").is_some()
+        || patch.get("discordRpcClientId").is_some()
+    {
+        state
+            .discord_rpc
+            .update_config(spotibai_platform_win::DiscordRpcConfig::from_prefs(&next));
+    }
+
     Ok(next)
 }
 
