@@ -1,5 +1,5 @@
 use serde::Deserialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Manager, State};
 use spotibai_core::{
     bands_vec_to_array, builtin_preset_by_name, preset_bands_vec, preset_normalized_array,
     resolve_eq_preset_alias, AudioFilterPreset, BridgeSettings, EqPresetRecord, EqualizerBand,
@@ -91,11 +91,15 @@ pub struct QueueMoveRequest {
 }
 
 fn emit_player(app: &AppHandle, p: &PlayerState) {
-    let _ = app.emit_to("main", "player:update", p);
+    if let Some(st) = app.try_state::<AppState>() {
+        st.emit_to_main_if_awake(app, "player:update", p);
+    }
 }
 
 fn emit_queue(app: &AppHandle, q: &QueueState) {
-    let _ = app.emit_to("main", "queue:update", q);
+    if let Some(st) = app.try_state::<AppState>() {
+        st.emit_to_main_if_awake(app, "queue:update", q);
+    }
 }
 
 fn ensure_queue_id(mut t: Track) -> Track {
@@ -176,7 +180,7 @@ pub async fn settings_patch(
     })
     .await
     .map_err(|e| e.to_string())?;
-    let _ = app.emit_to("main", "settings:update", &bs);
+    state.emit_to_main_if_awake(&app, "settings:update", &bs);
     Ok(bs)
 }
 

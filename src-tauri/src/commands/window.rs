@@ -44,6 +44,7 @@ pub fn reveal_main_now(app: &AppHandle, state: &AppState) {
     let _ = app.emit("backend:status", state.engine_status.read().clone());
     restore_main_window(app, state);
     destroy_splash_window(app);
+    crate::windows::schedule_post_boot_trim_pulse(app, state);
 }
 
 fn show_mini_and_hide_main(app: &AppHandle, state: &AppState) {

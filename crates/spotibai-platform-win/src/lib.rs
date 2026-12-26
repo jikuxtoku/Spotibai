@@ -17,5 +17,5 @@ pub use process_metrics::{
 pub use smtc::SmtcController;
 pub use window_win32::{
     apply_native_theme_and_material, apply_rounded_corners, clamp_rect_to_work_area,
-    is_window_maximized, monitor_work_area,
+    is_window_fully_occluded, is_window_maximized, monitor_work_area,
 };

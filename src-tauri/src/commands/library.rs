@@ -1,5 +1,5 @@
 use serde::Deserialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Manager, State};
 use spotibai_core::{ListeningCommitRequest, LyricsResult, PlaybackStatus, SearchFilterSource, Track};
 use spotibai_db::{FavoritesRepo, HistoryRepo, PlaylistsRepo, SearchHistoryRepo, SessionRepo};
 use crate::state::AppState;
@@ -68,7 +68,9 @@ pub struct RelatedTracksRequest {
 }
 
 fn emit_library_update(app: &AppHandle, kind: &str) {
-    let _ = app.emit_to("main", "library:update", serde_json::json!({ "kind": kind }));
+    if let Some(st) = app.try_state::<AppState>() {
+        st.emit_to_main_if_awake(app, "library:update", serde_json::json!({ "kind": kind }));
+    }
 }
 
 #[tauri::command]
@@ -377,8 +379,10 @@ pub async fn playlists_play(
     })
     .await
     .map_err(|e| e.to_string())??;
-    let _ = app.emit_to("main", "player:update", &p);
-    let _ = app.emit_to("main", "queue:update", &q);
+    if let Some(st) = app.try_state::<AppState>() {
+        st.emit_to_main_if_awake(&app, "player:update", &p);
+        st.emit_to_main_if_awake(&app, "queue:update", &q);
+    }
     Ok(serde_json::json!({ "player": p, "queue": q }))
 }
 
@@ -484,8 +488,10 @@ pub async fn discovery_daily_mix_play(
     q.total_duration_ms = q.upcoming.iter().map(|t| t.duration_ms).sum();
     p.queue_length = q.upcoming.len();
     state.audio.sync_from_ui(p.clone(), q.clone());
-    let _ = app.emit_to("main", "player:update", &p);
-    let _ = app.emit_to("main", "queue:update", &q);
+    if let Some(st) = app.try_state::<AppState>() {
+        st.emit_to_main_if_awake(&app, "player:update", &p);
+        st.emit_to_main_if_awake(&app, "queue:update", &q);
+    }
     Ok(serde_json::json!({ "player": p, "queue": q }))
 }
 

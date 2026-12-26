@@ -1,7 +1,8 @@
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 use parking_lot::{Mutex, RwLock};
+use serde::Serialize;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager};
 use spotibai_audio::PlaybackCoordinator;
@@ -37,9 +38,15 @@ pub struct AppState {
     pub window_focused: Arc<AtomicBool>,
     pub is_quitting: Arc<AtomicBool>,
     pub main_suspended: Arc<AtomicBool>,
+    pub main_suspend_confirmed: Arc<AtomicBool>,
+    pub main_reconcile_dirty: Arc<AtomicBool>,
+    pub occluded_suspend: Arc<AtomicBool>,
+    /// 0 = Normal (focused & visible), 1 = LowUnfocused (>15s blur), 2 = Suspended (hidden/min/occluded)
+    pub memory_tier: Arc<AtomicU8>,
     pub main_ready_revealed: Arc<AtomicBool>,
     pub last_material_key: Arc<Mutex<String>>,
     pub suspend_epoch: Arc<AtomicU64>,
+    pub occlusion_epoch: Arc<AtomicU64>,
     pub material_epoch: Arc<AtomicU64>,
     pub focus_epoch: Arc<AtomicU64>,
     pub splash_shown_at: Arc<Mutex<Option<Instant>>>,
@@ -51,9 +58,22 @@ impl AppState {
         self.is_mini_mode.load(Ordering::Relaxed)
     }
 
+    /// Suppresses non-essential IPC emits to `"main"` while `TrySuspend()` is active so
+    /// background playback/efficiency events never block or wake the suspended WebView2.
+    pub fn emit_to_main_if_awake<S: Serialize + Clone>(&self, app: &AppHandle, event: &str, payload: S) {
+        if self.main_suspended.load(Ordering::Acquire) {
+            self.main_reconcile_dirty.store(true, Ordering::Release);
+            return;
+        }
+        let _ = app.emit_to("main", event, payload);
+    }
+
     pub fn set_engine_status(&self, app: &AppHandle, status: EngineStartupStatus) {
         *self.engine_status.write() = status.clone();
-        let _ = app.emit("backend:status", status);
+        self.emit_to_main_if_awake(app, "backend:status", status.clone());
+        if self.is_mini_mode.load(Ordering::Relaxed) {
+            let _ = app.emit_to("mini", "backend:status", status);
+        }
     }
 
     pub fn set_efficiency_mode(&self, app: &AppHandle, mode: EfficiencyMode) -> EfficiencyRuntimeState {
@@ -76,9 +96,11 @@ impl AppState {
         self.sources.media_cache.set_background_throttle(suspend_acrylic);
 
         if next != prev {
-            let _ = app.emit_to("main", "efficiency:state-changed", &next);
-            let _ = app.emit_to("mini", "efficiency:state-changed", &next);
-            let _ = app.emit_to("main", "window:power-state-changed", hard_freeze);
+            self.emit_to_main_if_awake(app, "efficiency:state-changed", &next);
+            if self.is_mini_mode.load(Ordering::Relaxed) {
+                let _ = app.emit_to("mini", "efficiency:state-changed", &next);
+            }
+            self.emit_to_main_if_awake(app, "window:power-state-changed", hard_freeze);
             let delay_ms = if !next.window_visible || matches!(mode, EfficiencyMode::On | EfficiencyMode::Off) {
                 0
             } else if suspend_acrylic {
@@ -124,10 +146,12 @@ impl AppState {
         *self.efficiency_state.write() = next.clone();
         let hard_freeze = !next.window_visible || !next.window_focused || next.fullscreen_game;
         self.sources.media_cache.set_background_throttle(next.active || hard_freeze);
-        let _ = app.emit_to("main", "efficiency:state-changed", &next);
-        let _ = app.emit_to("mini", "efficiency:state-changed", &next);
-        let _ = app.emit_to("main", "window:power-state-changed", hard_freeze);
-        let _ = app.emit_to("main", "window:visibility-changed", vis);
+        self.emit_to_main_if_awake(app, "efficiency:state-changed", &next);
+        if self.is_mini_mode.load(Ordering::Relaxed) {
+            let _ = app.emit_to("mini", "efficiency:state-changed", &next);
+        }
+        self.emit_to_main_if_awake(app, "window:power-state-changed", hard_freeze);
+        self.emit_to_main_if_awake(app, "window:visibility-changed", vis);
     }
 
     pub fn apply_material_now(&self, app: &AppHandle, theme: ThemeMode, use_glass: bool) {

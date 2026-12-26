@@ -64,7 +64,27 @@ pub fn build_tray(app: &AppHandle, state: AppState) -> Result<(), Box<dyn std::e
             let id = event.id().as_ref();
             match id {
                 "toggle" | "next" | "previous" => {
-                    let _ = app.emit_to("main", "tray:action", id);
+                    if state_for_menu.main_suspended.load(std::sync::atomic::Ordering::Acquire) {
+                        let st_bg = state_for_menu.clone();
+                        let act = id.to_string();
+                        st_bg.runtime_handle.spawn(async move {
+                            match act.as_str() {
+                                "toggle" => {
+                                    let (p, _) = st_bg.audio.snapshot_state();
+                                    if p.playing && !p.paused {
+                                        st_bg.audio.pause();
+                                    } else {
+                                        let _ = st_bg.audio.resume();
+                                    }
+                                }
+                                "next" => st_bg.audio.skip_in_background().await,
+                                "previous" => st_bg.audio.previous_in_background().await,
+                                _ => {}
+                            }
+                        });
+                    } else {
+                        state_for_menu.emit_to_main_if_awake(app, "tray:action", id);
+                    }
                 }
                 "toggle-mini" => {
                     let app_c = app.clone();

@@ -1,4 +1,5 @@
 use std::sync::atomic::Ordering;
+use std::sync::OnceLock;
 use tauri::window::Color;
 use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindow,
@@ -6,6 +7,10 @@ use tauri::{
 };
 use spotibai_core::ThemeMode;
 use crate::state::AppState;
+
+pub const MEMORY_TIER_NORMAL: u8 = 0;
+pub const MEMORY_TIER_LOW_UNFOCUSED: u8 = 1;
+pub const MEMORY_TIER_SUSPENDED: u8 = 2;
 
 pub fn theme_bg_color(theme: ThemeMode, use_glass: bool) -> Color {
     if use_glass {
@@ -19,9 +24,11 @@ pub fn theme_bg_color(theme: ThemeMode, use_glass: bool) -> Color {
 
 /// Identical WebView2 flags across ALL windows (Splash, Main, Mini) so they share a single
 /// `CoreWebView2Environment` (one browser + GPU process, zero duplicates).
+/// - Keeps native `CalculateNativeWinOcclusion` enabled so occluded windows drop tiles & image caches.
+/// - Drops `--disable-background-timer-throttling` (audio/SMTC/hotkeys run 100% natively in Rust).
+/// - Caps disk cache (20 MiB), media cache (1 MiB), and V8 old space (96 MiB, `--optimize-for-size`).
 pub const WEBVIEW2_BROWSER_ARGS: &str = concat!(
-    "--disable-features=msSmartScreenProtection,msEdgeSidebarV2,Translate,InterestFeedContentSuggestions,OptimizationHints,MediaRouter,CalculateNativeWinOcclusion ",
-    "--disable-background-timer-throttling ",
+    "--disable-features=msSmartScreenProtection,msEdgeSidebarV2,Translate,InterestFeedContentSuggestions,OptimizationHints,MediaRouter ",
     "--disable-background-networking ",
     "--disable-extensions ",
     "--disable-component-extensions-with-background-pages ",
@@ -29,9 +36,40 @@ pub const WEBVIEW2_BROWSER_ARGS: &str = concat!(
     "--no-first-run ",
     "--disable-component-update ",
     "--disable-breakpad ",
-    "--js-flags=--max-old-space-size=128 ",
+    "--disable-speech-api ",
+    "--disable-notifications ",
+    "--disable-print-preview ",
+    "--disk-cache-size=20971520 ",
+    "--media-cache-size=1048576 ",
+    "--js-flags=--max-old-space-size=96 --optimize-for-size ",
     "--renderer-process-limit=1"
 );
+
+pub fn resolved_webview2_args() -> &'static str {
+    static ARGS: OnceLock<String> = OnceLock::new();
+    ARGS.get_or_init(|| {
+        if let Ok(ov) = std::env::var("SPOTIBAI_WV2_ARGS") {
+            let t = ov.trim();
+            if !t.is_empty() {
+                return t.to_string();
+            }
+        }
+        WEBVIEW2_BROWSER_ARGS.to_string()
+    })
+}
+
+fn append_mem_log(state: &AppState, msg: &str) {
+    let ts = chrono::Utc::now().to_rfc3339();
+    let line = format!("[{ts}] {msg}\n");
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&state.paths.log_file)
+    {
+        use std::io::Write;
+        let _ = f.write_all(line.as_bytes());
+    }
+}
 
 pub fn is_stress_mode() -> bool {
     std::env::var("SPOTIBAI_STRESS_MODE").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
@@ -91,7 +129,7 @@ pub fn create_splash_window(app: &AppHandle, state: &AppState) -> tauri::Result<
         .center()
         .visible(false)
         .data_directory(data_dir)
-        .additional_browser_args(WEBVIEW2_BROWSER_ARGS)
+        .additional_browser_args(resolved_webview2_args())
         .initialization_script(&init_script("splash", prefs.theme));
     builder.build()
 }
@@ -113,7 +151,7 @@ pub fn create_main_window(app: &AppHandle, state: &AppState) -> tauri::Result<We
         .center()
         .visible(false)
         .data_directory(data_dir)
-        .additional_browser_args(WEBVIEW2_BROWSER_ARGS)
+        .additional_browser_args(resolved_webview2_args())
         .initialization_script(&init_script("main", prefs.theme));
     let win = builder.build()?;
 
@@ -134,9 +172,11 @@ pub fn create_main_window(app: &AppHandle, state: &AppState) -> tauri::Result<We
             let epoch = st.focus_epoch.fetch_add(1, Ordering::SeqCst) + 1;
             if *focused {
                 st.window_focused.store(true, Ordering::Relaxed);
+                st.occlusion_epoch.fetch_add(1, Ordering::SeqCst);
                 let mode = st.prefs.get_merged().efficiency_mode;
                 st.recompute_efficiency(&app_handle, mode);
                 resume_main_webview_if_suspended(&app_handle, &st);
+                set_main_memory_tier_normal(&app_handle, &st);
             } else {
                 // 250 ms blur debounce matching Electron v2.1.0 PowerController so clicking
                 // popovers / profile cards never flickers animations or Acrylic.
@@ -151,6 +191,7 @@ pub fn create_main_window(app: &AppHandle, state: &AppState) -> tauri::Result<We
                     st2.window_focused.store(false, Ordering::Relaxed);
                     let mode = st2.prefs.get_merged().efficiency_mode;
                     st2.recompute_efficiency(&h2, mode);
+                    schedule_unfocused_memory_tier(&h2, &st2, epoch);
                 });
             }
         }
@@ -223,7 +264,7 @@ pub fn create_mini_window(app: &AppHandle, state: &AppState) -> tauri::Result<We
         .skip_taskbar(true)
         .visible(false)
         .data_directory(data_dir)
-        .additional_browser_args(WEBVIEW2_BROWSER_ARGS)
+        .additional_browser_args(resolved_webview2_args())
         .initialization_script(&init_script("mini", prefs.theme));
 
     let saved_bounds: Option<(i32, i32)> = std::fs::read_to_string(state.paths.data_dir.join("mini-bounds.json"))
@@ -307,16 +348,161 @@ pub fn schedule_main_webview_suspend(app: &AppHandle, state: &AppState, delay_ms
     });
 }
 
+pub fn schedule_post_boot_trim_pulse(app: &AppHandle, state: &AppState) {
+    if is_stress_mode() {
+        return;
+    }
+    let h = app.clone();
+    let st = state.clone();
+    state.runtime_handle.spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(3000)).await;
+        if st.memory_tier.load(Ordering::Relaxed) != MEMORY_TIER_NORMAL
+            || st.main_suspended.load(Ordering::Relaxed)
+        {
+            return;
+        }
+        #[cfg(windows)]
+        if let Some(win) = h.get_webview_window("main") {
+            let _ = win.with_webview(|wv| {
+                let controller = wv.controller();
+                let _ = spotibai_platform_win::webview2_suspend::set_memory_usage_low(&controller, true);
+            });
+            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            if !st.main_suspended.load(Ordering::Relaxed) {
+                let _ = win.with_webview(|wv| {
+                    let controller = wv.controller();
+                    let _ = spotibai_platform_win::webview2_suspend::set_memory_usage_low(&controller, false);
+                });
+            }
+            spotibai_platform_win::trim_current_working_set();
+        }
+        #[cfg(not(windows))]
+        let _ = h;
+    });
+}
+
+fn set_main_memory_tier_normal(app: &AppHandle, state: &AppState) {
+    let prev = state.memory_tier.swap(MEMORY_TIER_NORMAL, Ordering::SeqCst);
+    if prev == MEMORY_TIER_LOW_UNFOCUSED {
+        #[cfg(windows)]
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.with_webview(|wv| {
+                let controller = wv.controller();
+                let _ = spotibai_platform_win::webview2_suspend::set_memory_usage_low(&controller, false);
+            });
+        }
+        #[cfg(not(windows))]
+        let _ = app;
+    }
+}
+
+/// Tier 1 (unfocused > 15 s) + Win32 occlusion promotion to Tier 2 (fully occluded > 15 s).
+pub fn schedule_unfocused_memory_tier(app: &AppHandle, state: &AppState, focus_epoch: u64) {
+    if is_stress_mode() || !state.main_ready_revealed.load(Ordering::Relaxed) {
+        return;
+    }
+    let occ_epoch = state.occlusion_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+    let occ_ref = state.occlusion_epoch.clone();
+    let focus_ref = state.focus_epoch.clone();
+    let h = app.clone();
+    let st = state.clone();
+
+    state.runtime_handle.spawn(async move {
+        let mut elapsed_unfocused_ms = 0u64;
+        let mut occluded_ms = 0u64;
+        let mut entered_tier1 = false;
+
+        loop {
+            let sleep_ms = if st.occluded_suspend.load(Ordering::Relaxed) {
+                500
+            } else {
+                3000
+            };
+            tokio::time::sleep(std::time::Duration::from_millis(sleep_ms)).await;
+            if occ_ref.load(Ordering::SeqCst) != occ_epoch
+                || focus_ref.load(Ordering::SeqCst) != focus_epoch
+                || st.window_focused.load(Ordering::Relaxed)
+                || !st.window_visible.load(Ordering::Relaxed)
+            {
+                return;
+            }
+            elapsed_unfocused_ms += sleep_ms;
+
+            // Enter Tier 1 after 15 s unfocused while visible
+            if !entered_tier1 && elapsed_unfocused_ms >= 15_000 && !st.main_suspended.load(Ordering::Relaxed) {
+                entered_tier1 = true;
+                st.memory_tier.store(MEMORY_TIER_LOW_UNFOCUSED, Ordering::SeqCst);
+                #[cfg(windows)]
+                if let Some(win) = h.get_webview_window("main") {
+                    let _ = win.with_webview(|wv| {
+                        let controller = wv.controller();
+                        let _ = spotibai_platform_win::webview2_suspend::set_memory_usage_low(&controller, true);
+                    });
+                }
+                append_mem_log(&st, "MemoryTier -> LowUnfocused (unfocused >= 15s)");
+            }
+
+            #[cfg(windows)]
+            if is_suspend_enabled() {
+                let occluded = h
+                    .get_webview_window("main")
+                    .and_then(|w| w.hwnd().ok())
+                    .map(|hwnd| spotibai_platform_win::is_window_fully_occluded(hwnd.0 as isize))
+                    .unwrap_or(false);
+
+                if st.occluded_suspend.load(Ordering::Relaxed) {
+                    if !occluded {
+                        st.occluded_suspend.store(false, Ordering::SeqCst);
+                        append_mem_log(&st, "Occlusion cleared -> resuming main WebView2 to Tier 1");
+                        resume_main_webview_if_suspended(&h, &st);
+                        st.memory_tier.store(MEMORY_TIER_LOW_UNFOCUSED, Ordering::SeqCst);
+                        #[cfg(windows)]
+                        if let Some(win) = h.get_webview_window("main") {
+                            let _ = win.with_webview(|wv| {
+                                let controller = wv.controller();
+                                let _ = spotibai_platform_win::webview2_suspend::set_memory_usage_low(&controller, true);
+                            });
+                        }
+                        occluded_ms = 0;
+                    }
+                } else if occluded {
+                    occluded_ms += sleep_ms;
+                    if occluded_ms >= 15_000 && !st.main_suspended.load(Ordering::Relaxed) {
+                        st.occluded_suspend.store(true, Ordering::SeqCst);
+                        append_mem_log(&st, "Window fully occluded >= 15s -> promoting to Tier 2 Suspended");
+                        suspend_main_webview_now(&h, &st);
+                    }
+                } else {
+                    occluded_ms = 0;
+                }
+            }
+        }
+    });
+}
+
 pub fn suspend_main_webview_now(app: &AppHandle, state: &AppState) {
     if state.main_suspended.swap(true, Ordering::SeqCst) {
         return;
     }
+    state.memory_tier.store(MEMORY_TIER_SUSPENDED, Ordering::SeqCst);
+    state.main_suspend_confirmed.store(false, Ordering::SeqCst);
     state.audio.set_webview_suspended(true);
     #[cfg(windows)]
     if let Some(win) = app.get_webview_window("main") {
-        let _ = win.with_webview(|wv| {
+        let confirmed = state.main_suspend_confirmed.clone();
+        let st_log = state.clone();
+        let _ = win.with_webview(move |wv| {
             let controller = wv.controller();
-            let _ = spotibai_platform_win::webview2_suspend::suspend_webview2(&controller);
+            let _ = spotibai_platform_win::webview2_suspend::suspend_webview2_with_cb(
+                &controller,
+                Box::new(move |ok| {
+                    confirmed.store(ok, Ordering::SeqCst);
+                    append_mem_log(
+                        &st_log,
+                        &format!("WebView2 TrySuspend completed: is_successful={ok}"),
+                    );
+                }),
+            );
         });
         spotibai_platform_win::trim_process_tree_working_set();
     }
@@ -327,9 +513,12 @@ pub fn suspend_main_webview_now(app: &AppHandle, state: &AppState) {
 pub fn resume_main_webview_if_suspended(app: &AppHandle, state: &AppState) {
     // Cancel any pending suspend timer
     state.suspend_epoch.fetch_add(1, Ordering::SeqCst);
+    state.occluded_suspend.store(false, Ordering::SeqCst);
     if !state.main_suspended.swap(false, Ordering::SeqCst) {
         return;
     }
+    state.main_suspend_confirmed.store(false, Ordering::SeqCst);
+    state.memory_tier.store(MEMORY_TIER_NORMAL, Ordering::SeqCst);
     #[cfg(windows)]
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.with_webview(|wv| {
@@ -338,10 +527,12 @@ pub fn resume_main_webview_if_suspended(app: &AppHandle, state: &AppState) {
         });
     }
     state.audio.set_webview_suspended(false);
+    state.main_reconcile_dirty.store(false, Ordering::Release);
     let (player, queue) = state.audio.snapshot_state();
     let _ = app.emit_to(
         "main",
         "audio:background-reconcile",
         serde_json::json!({ "player": player, "queue": queue }),
     );
+    state.emit_efficiency_snapshot(app);
 }

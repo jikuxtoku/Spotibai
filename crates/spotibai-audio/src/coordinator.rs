@@ -793,6 +793,46 @@ impl PlaybackCoordinator {
         });
     }
 
+    /// Advances queue natively in Rust while WebView2 is suspended (zero UI wakeup).
+    pub async fn skip_in_background(&self) {
+        self.autonomous_advance_queue().await;
+    }
+
+    /// Steps back to previous track (or restarts current track if > 3 s in) natively in Rust
+    /// while WebView2 is suspended (zero UI wakeup).
+    pub async fn previous_in_background(&self) {
+        if self.position_ms() > 3000.0 {
+            self.seek(0.0);
+            self.background_dirty.store(true, Ordering::Release);
+            return;
+        }
+        let prev_track = {
+            let mut g = self.inner.lock();
+            if g.queue_state.previous.is_empty() {
+                None
+            } else {
+                let t = g.queue_state.previous.remove(0);
+                if let Some(cur) = g.queue_state.current.take() {
+                    g.queue_state.upcoming.insert(0, cur);
+                }
+                g.queue_state.current = Some(t.clone());
+                g.player_state.current_track = Some(t.clone());
+                g.queue_state.state_version += 1;
+                g.player_state.state_version += 1;
+                Some(t)
+            }
+        };
+        if let Some(t) = prev_track {
+            let key = t.queue_item_id.clone().unwrap_or_else(|| t.identifier.clone());
+            if self.load_and_play(t, key, None, false, 0).await.is_ok() {
+                self.background_dirty.store(true, Ordering::Release);
+            }
+        } else {
+            self.seek(0.0);
+            self.background_dirty.store(true, Ordering::Release);
+        }
+    }
+
     async fn autonomous_advance_queue(&self) {
         let next_track = {
             let mut g = self.inner.lock();

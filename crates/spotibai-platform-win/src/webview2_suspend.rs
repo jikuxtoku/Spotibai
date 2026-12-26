@@ -31,11 +31,13 @@ pub mod imp {
     }
 
     /// Calls `SetMemoryUsageTargetLevel(LOW)` -> `SetIsVisible(FALSE)` -> `ICoreWebView2_3::TrySuspend()`
-    /// and trims the entire owned process tree (Rust host + child `msedgewebview2.exe` procs) once
-    /// suspension succeeds. Achieves **0.0% background GPU** and dramatic Private WS savings while
-    /// native Rust WASAPI continues playing seamlessly.
-    pub fn suspend_webview2(controller: &ICoreWebView2Controller) -> Result<(), String> {
+    /// and invokes `on_done(is_successful)` once WebView2 completes suspension.
+    pub fn suspend_webview2_with_cb(
+        controller: &ICoreWebView2Controller,
+        on_done: Box<dyn FnOnce(bool) + Send + 'static>,
+    ) -> Result<(), String> {
         let _ = set_memory_usage_low(controller, true);
+        let cb_cell = std::sync::Mutex::new(Some(on_done));
         unsafe {
             controller
                 .SetIsVisible(false)
@@ -46,13 +48,16 @@ pub mod imp {
             let core3: ICoreWebView2_3 = core
                 .cast()
                 .map_err(|e| format!("cast ICoreWebView2_3 failed: {e}"))?;
-            let handler = TrySuspendCompletedHandler::create(Box::new(|hr, is_successful| {
-                if hr.is_ok() && is_successful {
-                    info!("WebView2 TrySuspend succeeded — trimming owned process tree working set");
-                    crate::process_metrics::trim_process_tree_working_set();
+            let handler = TrySuspendCompletedHandler::create(Box::new(move |hr, is_successful| {
+                let ok = hr.is_ok() && is_successful;
+                if ok {
+                    info!("WebView2 TrySuspend succeeded (is_successful=true) — trimming owned process tree");
                 } else {
-                    warn!("WebView2 TrySuspend completed hr={hr:?} ok={is_successful}");
-                    crate::process_metrics::trim_process_tree_working_set();
+                    warn!("WebView2 TrySuspend completed hr={hr:?} is_successful={is_successful}");
+                }
+                crate::process_metrics::trim_process_tree_working_set();
+                if let Some(cb) = cb_cell.lock().ok().and_then(|mut g| g.take()) {
+                    cb(ok);
                 }
                 Ok(())
             }));
@@ -61,6 +66,10 @@ pub mod imp {
                 .map_err(|e| format!("TrySuspend failed: {e}"))?;
         }
         Ok(())
+    }
+
+    pub fn suspend_webview2(controller: &ICoreWebView2Controller) -> Result<(), String> {
+        suspend_webview2_with_cb(controller, Box::new(|_| {}))
     }
 
     /// Restores `SetIsVisible(TRUE)`, `Resume()`, and `SetMemoryUsageTargetLevel(NORMAL)`.

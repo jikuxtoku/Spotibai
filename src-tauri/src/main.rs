@@ -172,9 +172,14 @@ fn main() {
         window_focused: Arc::new(AtomicBool::new(true)),
         is_quitting: Arc::new(AtomicBool::new(false)),
         main_suspended: Arc::new(AtomicBool::new(false)),
+        main_suspend_confirmed: Arc::new(AtomicBool::new(false)),
+        main_reconcile_dirty: Arc::new(AtomicBool::new(false)),
+        occluded_suspend: Arc::new(AtomicBool::new(false)),
+        memory_tier: Arc::new(std::sync::atomic::AtomicU8::new(crate::windows::MEMORY_TIER_NORMAL)),
         main_ready_revealed: Arc::new(AtomicBool::new(false)),
         last_material_key: Arc::new(Mutex::new(String::new())),
         suspend_epoch: Arc::new(AtomicU64::new(0)),
+        occlusion_epoch: Arc::new(AtomicU64::new(0)),
         material_epoch: Arc::new(AtomicU64::new(0)),
         focus_epoch: Arc::new(AtomicU64::new(0)),
         splash_shown_at: Arc::new(Mutex::new(None)),
@@ -367,47 +372,105 @@ fn main() {
                 st.smtc.attach_window(hwnd.0 as isize);
             }
 
-            // Wire native audio callbacks -> Tauri events
+            // Wire native audio callbacks -> Tauri events (suppressed while WebView2 is suspended)
             let h_audio = handle.clone();
+            let st_audio_ev = st.clone();
             st.audio.set_event_callback(Arc::new(move |ev| {
-                let _ = h_audio.emit_to("main", "audio:event", &ev);
+                st_audio_ev.emit_to_main_if_awake(&h_audio, "audio:event", &ev);
             }));
             let h_dev = handle.clone();
+            let st_dev_ev = st.clone();
             st.audio.set_device_change_callback(Arc::new(move |devs| {
-                let _ = h_dev.emit_to("main", "audio:devices-changed", &devs);
+                st_dev_ev.emit_to_main_if_awake(&h_dev, "audio:devices-changed", &devs);
             }));
             let h_rec = handle.clone();
+            let st_rec_ev = st.clone();
             st.audio.set_reconcile_callback(Arc::new(move |player, queue| {
-                let _ = h_rec.emit_to(
-                    "main",
+                st_rec_ev.emit_to_main_if_awake(
+                    &h_rec,
                     "audio:background-reconcile",
                     serde_json::json!({ "player": player, "queue": queue }),
                 );
             }));
 
-            // Wire SMTC -> main
+            // Wire SMTC -> handle directly in Rust when suspended so media keys never wake WebView2
             let h_smtc = handle.clone();
             let st_smtc = st.clone();
             st.smtc.set_action_callback(Arc::new(move |action, seek_ms| {
                 if action == "seekto" {
                     if let Some(ms) = seek_ms {
                         st_smtc.audio.seek(ms);
-                        let _ = h_smtc.emit_to("main", "smtc:seek", ms);
+                        st_smtc.emit_to_main_if_awake(&h_smtc, "smtc:seek", ms);
+                    }
+                } else if st_smtc.main_suspended.load(Ordering::Acquire) {
+                    let st_bg = st_smtc.clone();
+                    match action {
+                        "play" | "resume" => {
+                            let _ = st_bg.audio.resume();
+                        }
+                        "pause" | "stop" => {
+                            st_bg.audio.pause();
+                        }
+                        "toggle" | "playpause" => {
+                            let (p, _) = st_bg.audio.snapshot_state();
+                            if p.playing && !p.paused {
+                                st_bg.audio.pause();
+                            } else {
+                                let _ = st_bg.audio.resume();
+                            }
+                        }
+                        "next" => {
+                            st_bg.runtime_handle.spawn(async move {
+                                st_bg.audio.skip_in_background().await;
+                            });
+                        }
+                        "previous" => {
+                            st_bg.runtime_handle.spawn(async move {
+                                st_bg.audio.previous_in_background().await;
+                            });
+                        }
+                        _ => {
+                            st_smtc.emit_to_main_if_awake(&h_smtc, "hotkey:action", action);
+                        }
                     }
                 } else {
-                    let _ = h_smtc.emit_to("main", "hotkey:action", action);
+                    st_smtc.emit_to_main_if_awake(&h_smtc, "hotkey:action", action);
                 }
             }));
 
-            // Wire Global Hotkeys -> main
+            // Wire Global Hotkeys -> handle directly in Rust when suspended
             let h_hk = handle.clone();
             let st_hk = st.clone();
             st.hotkeys.set_callback(Arc::new(move |action| {
                 if action == "toggle-mini" {
                     let next = !st_hk.is_mini_mode();
                     let _ = commands::window::set_mini_mode_inner(&h_hk, &st_hk, next);
+                } else if st_hk.main_suspended.load(Ordering::Acquire) {
+                    let st_bg = st_hk.clone();
+                    match action {
+                        "toggle" => {
+                            let (p, _) = st_bg.audio.snapshot_state();
+                            if p.playing && !p.paused {
+                                st_bg.audio.pause();
+                            } else {
+                                let _ = st_bg.audio.resume();
+                            }
+                        }
+                        "stop" => st_bg.audio.pause(),
+                        "next" => {
+                            st_bg.runtime_handle.spawn(async move {
+                                st_bg.audio.skip_in_background().await;
+                            });
+                        }
+                        "previous" => {
+                            st_bg.runtime_handle.spawn(async move {
+                                st_bg.audio.previous_in_background().await;
+                            });
+                        }
+                        _ => st_hk.emit_to_main_if_awake(&h_hk, "hotkey:action", action),
+                    }
                 } else {
-                    let _ = h_hk.emit_to("main", "hotkey:action", action);
+                    st_hk.emit_to_main_if_awake(&h_hk, "hotkey:action", action);
                 }
             }));
             let p = st.prefs.get_merged();

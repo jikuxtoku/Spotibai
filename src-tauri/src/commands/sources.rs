@@ -1,5 +1,5 @@
 use serde::Deserialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Manager, State};
 use spotibai_core::{
     AudioEngineStatus, AudioStreamMeta, ClientDiagnosticEvent, MediaCacheStats, RemoteStatus,
     SearchFilterSource, SearchResult, SpotifyCredentialsResponse, Track,
@@ -196,7 +196,7 @@ pub async fn local_rescan_files(
     .await
     .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())?;
-    let _ = app.emit_to("main", "library:update", serde_json::json!({ "kind": "local" }));
+    state.emit_to_main_if_awake(&app, "library:update", serde_json::json!({ "kind": "local" }));
     Ok(serde_json::json!({
         "count": files.len(),
         "files": files,
@@ -340,7 +340,9 @@ pub async fn remote_toggle(
         let app_for_cb = app.clone();
         let cb: std::sync::Arc<dyn Fn(spotibai_core::RemoteCommandPayload) + Send + Sync> =
             std::sync::Arc::new(move |cmd| {
-                let _ = app_for_cb.emit_to("main", "remote:command", &cmd);
+                if let Some(st) = app_for_cb.try_state::<AppState>() {
+                    st.emit_to_main_if_awake(&app_for_cb, "remote:command", &cmd);
+                }
             });
         let st_for_json = state.inner().clone();
         let get_state_json: std::sync::Arc<dyn Fn() -> serde_json::Value + Send + Sync> =
@@ -352,13 +354,13 @@ pub async fn remote_toggle(
     } else {
         state.sources.lan_remote.stop()
     };
-    let _ = app.emit_to("main", "remote:status", &status);
+    state.emit_to_main_if_awake(&app, "remote:status", &status);
     Ok(status)
 }
 
 #[tauri::command]
 pub async fn remote_regenerate(app: AppHandle, state: State<'_, AppState>) -> Result<RemoteStatus, String> {
     let status = state.sources.lan_remote.regenerate_pair_code();
-    let _ = app.emit_to("main", "remote:status", &status);
+    state.emit_to_main_if_awake(&app, "remote:status", &status);
     Ok(status)
 }
