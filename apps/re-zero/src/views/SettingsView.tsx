@@ -1259,7 +1259,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
             </div>
           </div>
           <span className="text-[10.5px] font-semibold tabular-nums text-[#6E6E73] dark:text-[#8E8E96]">
-            v2.2.0
+            v2.2.1
           </span>
         </div>
       </aside>

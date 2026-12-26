@@ -5,7 +5,8 @@
 ---
 
 ## Key Features
-- **Instant Startup & Ultra-Light Footprint:** Pure Rust host (`~21 MB` portable `.exe`) + shared Windows WebView2 shell — cold-starting in **~435 ms p50** (engine boot **~17 ms**), **~52 MB** Private WS minimized with `ICoreWebView2_3::TrySuspend()`, **0.01%** idle CPU, and **0%** idle/background GPU.
+- **Instant Startup & Ultra-Light Footprint:** Pure Rust host (`~21.8 MB` portable `.exe`) + shared Windows WebView2 shell — cold-starting in **~372 ms p50** (engine boot **~14 ms**), **~82 MB** visible idle / **~3.5–18 MB** occluded or minimized with `ICoreWebView2_3::TrySuspend()`, **~146 MB** active with 83 covers + 48 kHz audio, **0.01%** idle CPU, and **0%** idle/background GPU.
+- **Native Rust Discord Rich Presence:** Built-in Windows named-pipe IPC (`\\.\pipe\discord-ipc-0..9`) enabled out of the box with live `Listening to Spotibai` progress bar, album art + Spotibai corner badge, optional source link button, `< 1 MB` RAM / `0.0%` idle CPU, and a live preview card in **Settings → Integrations → Discord Rich Presence**.
 - **Native 48 kHz Dual-Deck WASAPI Audio & Zero-Alloc SIMD DSP:** Direct `symphonia` decoding, gapless / `0–12 s` equal-power crossfade dual-deck playback, lock-free SPSC ring buffers (`0` heap allocations on the RT callback), AVX2+FMA / SSE4.2 15-band EQ with 16 audiophile presets, Hermite pitch/speed FX, partitioned FFT room reverb, LUFS loudness normalization, `-1 dBTP` soft-knee limiter, and live WASAPI device recovery.
 - **Multi-Source Search & Direct URL Playback (YT Music, Spotify, SoundCloud & Local PC):** Native Rust InnerTube client, SoundCloud v2 + parallel HLS fMP4 assembler, zero-config `open.spotify.com` URL mirroring (plus optional local OAuth credentials for keyword search & exact ISRCs), local lossless library scanning (`.flac`/`.wav`/`.mp3`/`.ogg`), and optional SHA-256 verified `yt-dlp.exe` failover with Win32 Job Object zero-zombie cleanup.
 - **Windows Native Integration:** Native Win32 `SystemMediaTransportControls` (SMTC) so lock-screen & headset controls work even when WebView2 is suspended, DWM Acrylic/Mica backdrops with gaming-safe Alt-Tab transitions, PowerController (`Efficiency Mode: Off / Automatic / On`), system tray controls, and global hotkeys.
@@ -65,7 +66,7 @@ npm run stress       # 1,000-cycle WebView2 + Rust memory/handle leak stress tes
 ---
 
 ## Technical Documentation
-- **Benchmarks & Optimization Report:** [`docs/rust-optimization-report.md`](docs/rust-optimization-report.md)
+- **Benchmarks & Optimization Reports:** [`docs/ram-optimization-v221.md`](docs/ram-optimization-v221.md) (v2.2.1 real-world RAM pass) • [`docs/rust-optimization-report.md`](docs/rust-optimization-report.md) (v2.2.0 Rust migration)
 - **EQ Presets:** 16 audiophile 15-band EQ presets (`25 Hz – 16 kHz`) across *Reference & Studio*, *Tonal & Mood*, and *Genres & Speech*.
 - **Play-Counting Rule:** `Time Listened` accumulates strictly while `playing` (excluding paused, buffering, and seek-skipped spans); `Total Plays` increments once per playthrough after `>= 50%` real listening time (or `>= 30s` for streams).
 

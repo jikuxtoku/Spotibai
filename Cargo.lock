@@ -4270,7 +4270,7 @@ dependencies = [
 
 [[package]]
 name = "spotibai"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -4303,7 +4303,7 @@ dependencies = [
 
 [[package]]
 name = "spotibai-audio"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "bytes",
  "chrono",
@@ -4330,7 +4330,7 @@ dependencies = [
 
 [[package]]
 name = "spotibai-core"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "chrono",
  "criterion",
@@ -4342,7 +4342,7 @@ dependencies = [
 
 [[package]]
 name = "spotibai-db"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "chrono",
  "parking_lot 0.13.0",
@@ -4358,7 +4358,7 @@ dependencies = [
 
 [[package]]
 name = "spotibai-platform-win"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "chrono",
  "parking_lot 0.13.0",
@@ -4379,7 +4379,7 @@ dependencies = [
 
 [[package]]
 name = "spotibai-sources"
-version = "2.2.0"
+version = "2.2.1"
 dependencies = [
  "axum",
  "base64 0.23.1",

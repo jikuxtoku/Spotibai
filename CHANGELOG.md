@@ -2,6 +2,25 @@
 
 All notable changes to **Spotibai** are documented in this file.
 
+## [2.2.1] - 2026-12-26
+
+### Real-World RAM & GPU Optimization Pass
+- **Visible Idle RAM Cut in Half:** Reduced non-CDP visible idle Private Working Set from `165.2 MB` → **`81.97 MB`** (**-50.4%**; Rust host **`1.15 MB`**).
+- **18× Smaller Decoded Artwork Memory:** Added an SSRF-guarded `spotibai://remote-art` WebP disk-LRU proxy (`160/280/544` buckets) and native Rust `image_extract_pastel_theme`, cutting decoded `<img>` RGBA across 83 album covers from `116.54 MB` → **`6.45 MB`** (**-94.5%**), active browsing + 48 kHz playback to **`146.50 MB` Priv WS**, and dedicated VRAM to **`133.41 MB`** (**-49.6%**).
+- **True Background & Occluded Suspension:** Restored `CalculateNativeWinOcclusion`, added a Win32 `GetForegroundWindow()` + `DWMWA_EXTENDED_FRAME_BOUNDS` 3-tier memory state machine (`Normal → LowUnfocused → TrySuspend`), and suppressed non-essential emits while suspended — dropping occluded RAM from `176.38 MB` → **`3.51 MB` Priv WS** (`0.00%` GPU).
+- **Zero-Leak MiniPlayer & Leaner Rust Host:** Pooled lazily-created `MiniPlayer` (hidden & suspended on close, eliminating the 50× toggle leak: **`+0.15 MB` flat** across `#20→#50`), added lazy off-RT-thread `PartitionedReverb`, 64 KiB `BufferedFileSource` (`< 500 µs` seeks), `8 MiB` SQLite mmap + `shrink_memory()`, and tighter source/HTTP caches.
+- **Faster Cold Startup:** **`372.5 ms` p50** (`14 ms` engine boot — **2.54× faster** than Electron v2.1.0). See [`docs/ram-optimization-v221.md`](docs/ram-optimization-v221.md) for full before/after forensics.
+
+### Critical P0 Bug Fixes
+- **Library Playlist Crash Fixed:** Moved `symphonia` probing, decoder init, and initial seek onto the dedicated `"spotibai-decode"` OS thread (`spawn_decoder_async`), eliminating the Tokio `block_on`-inside-runtime panic when playing uncached remote playlist tracks. Added atomic HTTP Range cancellation, zero-byte/corrupt disk-cache purge & live retry, blank URI filtering, and `Track` serde hardening.
+- **Autoplay Fixed (Visible & Minimized/Suspended):** Fixed the `RelatedTracksRequest` serde mismatch (`track` with legacy `seedTrack` alias), added `WEB_REMIX` (`RDAMVM`) fallback and progressive recent-history relaxation so autoplay never dead-ends, latched Deck A EOF once (`ended_latched`) with a frontend in-flight advance lock, wired `player:sync` UI↔Rust state sync, and implemented autonomous Rust autoplay while WebView2 is `TrySuspend()`ed.
+
+### New Feature — Native Rust Discord Rich Presence
+- **Direct Windows Named-Pipe IPC (`\\.\pipe\discord-ipc-0..9`):** Implemented natively in Rust (`< 1 MB` RAM, `0.0%` idle CPU, zero extra crates), staying live when minimized/suspended and clearing immediately on app exit.
+- **Works Out of the Box:** Enabled by default using Spotibai's built-in Discord Application ID (`1579796534587957282`; optionally overridable in Settings or via `SPOTIBAI_DISCORD_CLIENT_ID`). Supports **`Listening to Spotibai`** (live speed-scaled progress bar) and **`Playing Spotibai`**, crisp album art + Spotibai corner badges, optional source link button, and a **Settings → Integrations → Discord Rich Presence** glass card with a real-time Activity Preview.
+
+---
+
 ## [2.2.0] - 2026-12-25
 
 ### Tauri v2 + 100% Native Rust Migration
