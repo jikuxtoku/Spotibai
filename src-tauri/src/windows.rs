@@ -173,6 +173,23 @@ pub fn create_main_window(app: &AppHandle, state: &AppState) -> tauri::Result<We
         WindowEvent::Focused(focused) => {
             let epoch = st.focus_epoch.fetch_add(1, Ordering::SeqCst) + 1;
             if *focused {
+                // Ignore spurious focus bounces (e.g. triggered by WebView2 SetIsVisible(false))
+                // while genuinely occluded behind another app so Tier 2 never thrashes.
+                #[cfg(windows)]
+                if st.occluded_suspend.load(Ordering::Acquire) {
+                    let is_actually_fg = app_handle
+                        .get_webview_window("main")
+                        .and_then(|w| w.hwnd().ok())
+                        .map(|hw| {
+                            let h = hw.0 as isize;
+                            spotibai_platform_win::is_window_foreground(h)
+                                || !spotibai_platform_win::is_window_fully_occluded(h)
+                        })
+                        .unwrap_or(true);
+                    if !is_actually_fg {
+                        return;
+                    }
+                }
                 st.window_focused.store(true, Ordering::Relaxed);
                 st.occlusion_epoch.fetch_add(1, Ordering::SeqCst);
                 let mode = st.prefs.get_merged().efficiency_mode;

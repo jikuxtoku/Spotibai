@@ -1,0 +1,174 @@
+{
+  "label": "v221-idle",
+  "timestamp": "2026-12-26T02:58:28.908Z",
+  "exePath": "C:\\Users\\JIN\\.gemini\\antigravity\\scratch\\Spotibai\\target\\release\\spotibai.exe",
+  "exeSizeMb": 21.65,
+  "enableSuspend": true,
+  "startupMs": {
+    "samples": [
+      489.6,
+      366.4,
+      372.5
+    ],
+    "p50": 372.5,
+    "p95": 489.6,
+    "max": 489.6,
+    "engineP50": 14
+  },
+  "ipcMetrics": {
+    "prefsGetP50Ms": 0.9,
+    "backendStatusP50Ms": 0.9
+  },
+  "cdpAudit": {
+    "rafPerSecIdle": 180,
+    "layoutCountDelta": 0,
+    "recalcStyleDelta": 16,
+    "jsHeapUsedMb": 13.44,
+    "pagesOpenAfterSplash": 1
+  },
+  "idleVisible": {
+    "durationSec": 10,
+    "cpuAvgPct": 0.32,
+    "hostPrivateWsMb": 1.4,
+    "webviewCount": 6,
+    "webviewPrivateWsMb": 83.8,
+    "totalPrivateWsMb": 85.2,
+    "totalCommitMb": 441.12,
+    "totalWorkingMb": 293.12,
+    "gpuPct": 0,
+    "gpuDedicatedMb": 49.89,
+    "gpuSharedMb": 1.8,
+    "handles": 3099,
+    "ytDlpCount": 0,
+    "roles": [
+      {
+        "pid": 12832,
+        "role": "rust-host",
+        "privateWsMb": 1.4,
+        "commitMb": 7.05,
+        "workingSetMb": 4.83,
+        "handles": 362
+      },
+      {
+        "pid": 12688,
+        "role": "wv2-browser",
+        "privateWsMb": 21.84,
+        "commitMb": 31.2,
+        "workingSetMb": 105.04,
+        "handles": 1103
+      },
+      {
+        "pid": 8136,
+        "role": "crashpad-handler",
+        "privateWsMb": 1.61,
+        "commitMb": 2.66,
+        "workingSetMb": 10.05,
+        "handles": 150
+      },
+      {
+        "pid": 6760,
+        "role": "gpu-process",
+        "privateWsMb": 36.14,
+        "commitMb": 320.69,
+        "workingSetMb": 87.76,
+        "handles": 645
+      },
+      {
+        "pid": 14408,
+        "role": "utility:network.mojom.NetworkService",
+        "privateWsMb": 5.55,
+        "commitMb": 10.41,
+        "workingSetMb": 37.63,
+        "handles": 365
+      },
+      {
+        "pid": 13572,
+        "role": "utility:storage.mojom.StorageService",
+        "privateWsMb": 2.79,
+        "commitMb": 7.2,
+        "workingSetMb": 20.45,
+        "handles": 191
+      },
+      {
+        "pid": 2456,
+        "role": "renderer",
+        "privateWsMb": 15.87,
+        "commitMb": 61.92,
+        "workingSetMb": 27.38,
+        "handles": 283
+      }
+    ]
+  },
+  "idleHiddenSuspended": {
+    "cpuAvgPct": 0.04,
+    "hostPrivateWsMb": 2.18,
+    "webviewCount": 6,
+    "webviewPrivateWsMb": 90.07,
+    "totalPrivateWsMb": 92.26,
+    "totalCommitMb": 267.76,
+    "totalWorkingMb": 320.3,
+    "gpuPct": 0,
+    "gpuDedicatedMb": 85.13,
+    "gpuSharedMb": 3.43,
+    "handles": 3200,
+    "ytDlpCount": 0,
+    "roles": [
+      {
+        "pid": 10280,
+        "role": "rust-host",
+        "privateWsMb": 2.18,
+        "commitMb": 7.54,
+        "workingSetMb": 8.71,
+        "handles": 362
+      },
+      {
+        "pid": 12368,
+        "role": "wv2-browser",
+        "privateWsMb": 23.89,
+        "commitMb": 32.03,
+        "workingSetMb": 116.3,
+        "handles": 1199
+      },
+      {
+        "pid": 12548,
+        "role": "crashpad-handler",
+        "privateWsMb": 1.61,
+        "commitMb": 2.65,
+        "workingSetMb": 10.04,
+        "handles": 150
+      },
+      {
+        "pid": 14668,
+        "role": "gpu-process",
+        "privateWsMb": 37.83,
+        "commitMb": 155.14,
+        "workingSetMb": 89.59,
+        "handles": 642
+      },
+      {
+        "pid": 15300,
+        "role": "utility:network.mojom.NetworkService",
+        "privateWsMb": 5.5,
+        "commitMb": 10.38,
+        "workingSetMb": 37.61,
+        "handles": 367
+      },
+      {
+        "pid": 12648,
+        "role": "utility:storage.mojom.StorageService",
+        "privateWsMb": 2.8,
+        "commitMb": 7.21,
+        "workingSetMb": 20.57,
+        "handles": 192
+      },
+      {
+        "pid": 6808,
+        "role": "renderer",
+        "privateWsMb": 18.45,
+        "commitMb": 52.81,
+        "workingSetMb": 37.48,
+        "handles": 288
+      }
+    ]
+  }
+}

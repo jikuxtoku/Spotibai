@@ -1,0 +1,368 @@
+{
+  "label": "v221-final",
+  "mode": "realworld-4-scenario",
+  "timestamp": "2026-12-26T03:08:22.053Z",
+  "exePath": "C:\\Users\\JIN\\.gemini\\antigravity\\scratch\\Spotibai\\target\\release\\spotibai.exe",
+  "exeSizeMb": 21.65,
+  "enableSuspend": true,
+  "seedSummary": {
+    "tracksSeeded": 85,
+    "playingLocal": true,
+    "galleryImgsAttempted": 82
+  },
+  "scenarios": {
+    "s1_cold_launch": {
+      "launchToReadyMs": 713.6,
+      "hostPrivateWsMb": 6.45,
+      "hostCommitMb": 9.01,
+      "hostHandles": 373,
+      "webviewCount": 6,
+      "webviewPrivateWsMb": 117.1,
+      "totalPrivateWsMb": 123.55,
+      "totalWorkingMb": 395.61,
+      "totalCommitMb": 496.18,
+      "totalHandles": 3033,
+      "gpuPct": 0,
+      "gpuDedicatedMb": 105,
+      "gpuSharedMb": 3.68,
+      "ytDlpCount": 0,
+      "roles": [
+        {
+          "pid": 14920,
+          "role": "rust-host",
+          "privateWsMb": 6.45,
+          "commitMb": 9.01,
+          "workingSetMb": 38.8,
+          "handles": 373
+        },
+        {
+          "pid": 12780,
+          "role": "wv2-browser",
+          "privateWsMb": 22.39,
+          "commitMb": 28.32,
+          "workingSetMb": 98.29,
+          "handles": 1046
+        },
+        {
+          "pid": 11652,
+          "role": "crashpad-handler",
+          "privateWsMb": 1.6,
+          "commitMb": 2.63,
+          "workingSetMb": 10.02,
+          "handles": 150
+        },
+        {
+          "pid": 13364,
+          "role": "gpu-process",
+          "privateWsMb": 39.87,
+          "commitMb": 382.79,
+          "workingSetMb": 92.56,
+          "handles": 637
+        },
+        {
+          "pid": 9148,
+          "role": "utility:network.mojom.NetworkService",
+          "privateWsMb": 5.74,
+          "commitMb": 10.62,
+          "workingSetMb": 34.5,
+          "handles": 348
+        },
+        {
+          "pid": 3920,
+          "role": "utility:storage.mojom.StorageService",
+          "privateWsMb": 2.78,
+          "commitMb": 7.18,
+          "workingSetMb": 20.2,
+          "handles": 190
+        },
+        {
+          "pid": 2384,
+          "role": "renderer",
+          "privateWsMb": 44.72,
+          "commitMb": 55.64,
+          "workingSetMb": 101.24,
+          "handles": 289
+        }
+      ],
+      "cdp": {
+        "jsHeapUsedMb": 12.13,
+        "jsHeapTotalMb": 14.82,
+        "perfNodes": 354,
+        "layerCount": 10,
+        "compositingReasons": {
+          "Is for the visual viewport.": 2,
+          "Is a scrollable overflow element using accelerated scrolling.": 4,
+          "Is the document.rootScroller.": 2,
+          "Overlaps other composited content.": 2,
+          "Has a trivial 3d transform.": 2
+        },
+        "images": {
+          "domImgElements": 1,
+          "loadedImgElements": 1,
+          "uniqueLoadedUrls": 1,
+          "decodedRgbaMb": 1,
+          "over500PxUnique": 1,
+          "maxResDefaultCount": 0,
+          "dataUrlCount": 0,
+          "dataUrlKb": 0,
+          "domNodeCount": 225
+        }
+      }
+    },
+    "s2_active_browsing_playback": {
+      "hostPrivateWsMb": 13.11,
+      "hostCommitMb": 18.35,
+      "hostHandles": 632,
+      "webviewCount": 6,
+      "webviewPrivateWsMb": 133.39,
+      "totalPrivateWsMb": 146.5,
+      "totalWorkingMb": 394.39,
+      "totalCommitMb": 481.18,
+      "totalHandles": 3479,
+      "gpuPct": 0,
+      "gpuDedicatedMb": 133.41,
+      "gpuSharedMb": 3.76,
+      "ytDlpCount": 0,
+      "roles": [
+        {
+          "pid": 14920,
+          "role": "rust-host",
+          "privateWsMb": 13.11,
+          "commitMb": 18.35,
+          "workingSetMb": 28.22,
+          "handles": 632
+        },
+        {
+          "pid": 12780,
+          "role": "wv2-browser",
+          "privateWsMb": 24.4,
+          "commitMb": 33.27,
+          "workingSetMb": 109.45,
+          "handles": 1168
+        },
+        {
+          "pid": 11652,
+          "role": "crashpad-handler",
+          "privateWsMb": 1.6,
+          "commitMb": 2.63,
+          "workingSetMb": 10.02,
+          "handles": 150
+        },
+        {
+          "pid": 13364,
+          "role": "gpu-process",
+          "privateWsMb": 46.99,
+          "commitMb": 328.93,
+          "workingSetMb": 98.91,
+          "handles": 637
+        },
+        {
+          "pid": 9148,
+          "role": "utility:network.mojom.NetworkService",
+          "privateWsMb": 6.76,
+          "commitMb": 11.67,
+          "workingSetMb": 38.92,
+          "handles": 378
+        },
+        {
+          "pid": 3920,
+          "role": "utility:storage.mojom.StorageService",
+          "privateWsMb": 2.78,
+          "commitMb": 7.18,
+          "workingSetMb": 20.28,
+          "handles": 190
+        },
+        {
+          "pid": 2384,
+          "role": "renderer",
+          "privateWsMb": 50.86,
+          "commitMb": 79.14,
+          "workingSetMb": 88.59,
+          "handles": 324
+        }
+      ],
+      "cdp": {
+        "jsHeapUsedMb": 14.09,
+        "jsHeapTotalMb": 16.32,
+        "perfNodes": 1588,
+        "layerCount": 18,
+        "compositingReasons": {
+          "Is for the visual viewport.": 2,
+          "Is a scrollable overflow element using accelerated scrolling.": 6,
+          "Is the document.rootScroller.": 3,
+          "Overlaps other composited content.": 5,
+          "Is fixed position affected by outer viewport bounds delta.": 1,
+          "Is fixed position in a scrollable view.": 1,
+          "Is fixed position that should undo overscroll of the viewport.": 1,
+          "Is an accelerated scrollbar.": 1,
+          "Has a trivial 3d transform.": 2
+        },
+        "images": {
+          "domImgElements": 84,
+          "loadedImgElements": 83,
+          "uniqueLoadedUrls": 83,
+          "decodedRgbaMb": 6.45,
+          "over500PxUnique": 2,
+          "maxResDefaultCount": 0,
+          "dataUrlCount": 0,
+          "dataUrlKb": 0,
+          "domNodeCount": 319
+        }
+      }
+    },
+    "s3_unfocused_occluded": {
+      "durationSec": 30,
+      "cpuAvgPct": 0.02,
+      "hostPrivateWsMb": 9.49,
+      "hostCommitMb": 15.31,
+      "hostHandles": 527,
+      "webviewCount": 6,
+      "webviewPrivateWsMb": 126.57,
+      "totalPrivateWsMb": 136.06,
+      "totalWorkingMb": 396.75,
+      "totalCommitMb": 460.18,
+      "totalHandles": 3462,
+      "gpuPct": 0,
+      "gpuDedicatedMb": 233.81,
+      "gpuSharedMb": 3.93,
+      "ytDlpCount": 0,
+      "roles": [
+        {
+          "pid": 14920,
+          "role": "rust-host",
+          "privateWsMb": 9.49,
+          "commitMb": 15.31,
+          "workingSetMb": 24.84,
+          "handles": 527
+        },
+        {
+          "pid": 12780,
+          "role": "wv2-browser",
+          "privateWsMb": 24.59,
+          "commitMb": 33.51,
+          "workingSetMb": 111.52,
+          "handles": 1205
+        },
+        {
+          "pid": 11652,
+          "role": "crashpad-handler",
+          "privateWsMb": 2.09,
+          "commitMb": 3.49,
+          "workingSetMb": 18.64,
+          "handles": 208
+        },
+        {
+          "pid": 13364,
+          "role": "gpu-process",
+          "privateWsMb": 43.73,
+          "commitMb": 323.49,
+          "workingSetMb": 95.69,
+          "handles": 639
+        },
+        {
+          "pid": 9148,
+          "role": "utility:network.mojom.NetworkService",
+          "privateWsMb": 6.65,
+          "commitMb": 11.51,
+          "workingSetMb": 38.81,
+          "handles": 378
+        },
+        {
+          "pid": 3920,
+          "role": "utility:storage.mojom.StorageService",
+          "privateWsMb": 2.78,
+          "commitMb": 7.18,
+          "workingSetMb": 20.28,
+          "handles": 190
+        },
+        {
+          "pid": 2384,
+          "role": "renderer",
+          "privateWsMb": 46.73,
+          "commitMb": 65.69,
+          "workingSetMb": 86.98,
+          "handles": 315
+        }
+      ]
+    },
+    "s4_minimized_playing": {
+      "durationSec": 30,
+      "cpuAvgPct": 0.04,
+      "hostPrivateWsMb": 1.61,
+      "hostCommitMb": 15.23,
+      "hostHandles": 522,
+      "webviewCount": 6,
+      "webviewPrivateWsMb": 16.73,
+      "totalPrivateWsMb": 18.35,
+      "totalWorkingMb": 33.39,
+      "totalCommitMb": 470.19,
+      "totalHandles": 3504,
+      "gpuPct": 0,
+      "gpuDedicatedMb": 250.77,
+      "gpuSharedMb": 4.43,
+      "ytDlpCount": 0,
+      "roles": [
+        {
+          "pid": 14920,
+          "role": "rust-host",
+          "privateWsMb": 1.61,
+          "commitMb": 15.23,
+          "workingSetMb": 3.87,
+          "handles": 522
+        },
+        {
+          "pid": 12780,
+          "role": "wv2-browser",
+          "privateWsMb": 2.5,
+          "commitMb": 33.15,
+          "workingSetMb": 4.49,
+          "handles": 1292
+        },
+        {
+          "pid": 11652,
+          "role": "crashpad-handler",
+          "privateWsMb": 0.09,
+          "commitMb": 3.18,
+          "workingSetMb": 0.24,
+          "handles": 182
+        },
+        {
+          "pid": 13364,
+          "role": "gpu-process",
+          "privateWsMb": 4.03,
+          "commitMb": 342.88,
+          "workingSetMb": 6.37,
+          "handles": 634
+        },
+        {
+          "pid": 9148,
+          "role": "utility:network.mojom.NetworkService",
+          "privateWsMb": 0.16,
+          "commitMb": 10.68,
+          "workingSetMb": 0.31,
+          "handles": 366
+        },
+        {
+          "pid": 3920,
+          "role": "utility:storage.mojom.StorageService",
+          "privateWsMb": 0.02,
+          "commitMb": 7.09,
+          "workingSetMb": 0.02,
+          "handles": 190
+        },
+        {
+          "pid": 2384,
+          "role": "renderer",
+          "privateWsMb": 9.94,
+          "commitMb": 57.98,
+          "workingSetMb": 18.09,
+          "handles": 318
+        }
+      ],
+      "trySuspendLog": [
+        "[2026-12-26T03:06:47.172068500+00:00] Occlusion memory monitor started",
+        "[2026-12-26T03:07:47.119233600+00:00] WebView2 TrySuspend completed: is_successful=true"
+      ]
+    }
+  }
+}
