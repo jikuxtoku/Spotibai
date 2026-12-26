@@ -12,7 +12,7 @@ use spotibai_core::{
 };
 
 /// Default Discord Application Client ID (override via `SPOTIBAI_DISCORD_CLIENT_ID` or Settings).
-pub const DEFAULT_DISCORD_CLIENT_ID: &str = "";
+pub const DEFAULT_DISCORD_CLIENT_ID: &str = "1579796534587957282";
 
 pub const OP_HANDSHAKE: u32 = 0;
 pub const OP_FRAME: u32 = 1;
@@ -44,7 +44,7 @@ pub struct DiscordRpcConfig {
 impl Default for DiscordRpcConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             activity_type: DiscordRpcActivityType::Listening,
             show_timestamps: true,
             hide_when_paused: false,
@@ -98,6 +98,12 @@ impl DiscordPlaybackSnapshot {
 
 pub type DiscordStatusCallback = Arc<dyn Fn(DiscordRpcStatus) + Send + Sync>;
 
+/// Returns `true` if `raw` is a valid Discord Application Client ID (17-22 ASCII digits).
+pub fn is_valid_client_id(raw: &str) -> bool {
+    let s = raw.trim();
+    (17..=22).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// Resolves a valid Discord Application Client ID (17-22 ASCII digits) from:
 /// 1. Explicit Settings override
 /// 2. `SPOTIBAI_DISCORD_CLIENT_ID` environment variable
@@ -105,7 +111,7 @@ pub type DiscordStatusCallback = Arc<dyn Fn(DiscordRpcStatus) + Send + Sync>;
 pub fn resolve_client_id(override_id: Option<&str>) -> Option<String> {
     let valid = |raw: &str| -> Option<String> {
         let s = raw.trim();
-        if (17..=22).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit()) {
+        if is_valid_client_id(s) {
             Some(s.to_string())
         } else {
             None
@@ -1058,8 +1064,11 @@ mod tests {
 
     #[test]
     fn resolve_client_id_validates_digits() {
+        assert!(is_valid_client_id(DEFAULT_DISCORD_CLIENT_ID));
+        assert!(!is_valid_client_id("short"));
+        assert!(!is_valid_client_id("not-digits-12345678"));
+        assert_eq!(resolve_client_id(None).as_deref(), Some("1579796534587957282"));
         assert_eq!(resolve_client_id(Some("123456789012345678")).as_deref(), Some("123456789012345678"));
-        assert_eq!(resolve_client_id(Some("short")), None);
-        assert_eq!(resolve_client_id(Some("not-digits-12345678")), None);
+        assert_eq!(resolve_client_id(Some("short")).as_deref(), Some("1579796534587957282"));
     }
 }

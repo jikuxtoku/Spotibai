@@ -2485,9 +2485,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
               const effState = discordStatus?.state ?? (
                 !preferences.discordRpcEnabled
                   ? 'disabled'
-                  : !discordStatus?.clientIdConfigured && !preferences.discordRpcClientId
-                    ? 'missing-client-id'
-                    : 'discord-not-running'
+                  : 'discord-not-running'
               );
               const discordPill = (() => {
                 switch (effState) {
@@ -2782,7 +2780,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
                           Discord Application Client ID
                         </p>
                         <p className="mt-0.5 text-[11.5px] text-[#6E6E73] dark:text-[#98989F]">
-                          Optional override for <code className="font-mono">SPOTIBAI_DISCORD_CLIENT_ID</code>.
+                          Leave blank to use the built-in Spotibai ID, or override{' '}
+                          <code className="font-mono">SPOTIBAI_DISCORD_CLIENT_ID</code>.
                         </p>
                       </div>
                       <button
@@ -2801,7 +2800,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
                       <input
                         type="text"
                         inputMode="numeric"
-                        placeholder="e.g. 1234567890123456789"
+                        placeholder="Using built-in Spotibai ID (1579796534587957282)"
                         value={discordClientIdInput}
                         onChange={(e) => setDiscordClientIdInput(e.target.value)}
                         className="h-9 min-w-[220px] flex-1 rounded-xl border border-black/[0.08] bg-white px-3 font-mono text-[12px] outline-none focus:border-black/25 dark:border-white/[0.1] dark:bg-[#1E1E22]"
@@ -2828,11 +2827,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialSection }) =>
                     </div>
 
                     <p className="text-[11px] leading-relaxed text-[#6E6E73] dark:text-[#98989F]">
-                      60-second setup: create an app named <strong>Spotibai</strong>, upload art keys{' '}
-                      <code className="font-mono">spotibai_logo</code>,{' '}
+                      Works out of the box with Spotibai’s built-in Discord app (ID{' '}
+                      <code className="font-mono">1579796534587957282</code>). To use your own app,
+                      create one with art keys <code className="font-mono">spotibai_logo</code>,{' '}
                       <code className="font-mono">spotibai_icon</code>, and{' '}
                       <code className="font-mono">spotibai_paused</code> under{' '}
-                      <strong>Rich Presence → Art Assets</strong>, then paste the Application ID above.
+                      <strong>Rich Presence → Art Assets</strong> and paste its ID above.
                     </p>
                   </form>
                 </>

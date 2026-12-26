@@ -201,7 +201,7 @@ export const DesktopPreferencesSchema = z.object({
     stop: 'MediaStop',
     miniPlayer: 'CommandOrControl+Shift+M',
   }),
-  discordRpcEnabled: z.boolean().default(false),
+  discordRpcEnabled: z.boolean().default(true),
   discordRpcActivityType: DiscordRpcActivityTypeSchema.default('listening'),
   discordRpcShowTimestamps: z.boolean().default(true),
   discordRpcHideWhenPaused: z.boolean().default(false),

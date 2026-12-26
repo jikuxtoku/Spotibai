@@ -470,7 +470,7 @@ pub struct DesktopPreferences {
     pub global_media_keys_enabled: bool,
     #[serde(default)]
     pub hotkeys: HotkeysConfig,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub discord_rpc_enabled: bool,
     #[serde(default)]
     pub discord_rpc_activity_type: DiscordRpcActivityType,
@@ -520,7 +520,7 @@ impl Default for DesktopPreferences {
             speed_fx: SpeedFxPrefs::default(),
             global_media_keys_enabled: true,
             hotkeys: HotkeysConfig::default(),
-            discord_rpc_enabled: false,
+            discord_rpc_enabled: true,
             discord_rpc_activity_type: DiscordRpcActivityType::Listening,
             discord_rpc_show_timestamps: true,
             discord_rpc_hide_when_paused: false,

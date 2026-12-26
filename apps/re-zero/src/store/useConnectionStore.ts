@@ -79,7 +79,7 @@ export const DEFAULT_PREFS: DesktopPreferences = {
     stop: 'MediaStop',
     miniPlayer: 'CommandOrControl+Shift+M',
   },
-  discordRpcEnabled: false,
+  discordRpcEnabled: true,
   discordRpcActivityType: 'listening',
   discordRpcShowTimestamps: true,
   discordRpcHideWhenPaused: false,
